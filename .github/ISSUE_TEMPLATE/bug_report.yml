@@ -1,0 +1,55 @@
+name: Bug report
+description: Something does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this. **Do not report security vulnerabilities here**: see SECURITY.md.
+        Never paste real signing keys, JWT secrets, PINs or customer data.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Sign in as ops@greenloom.test
+        2. Open lot GLT-26-IND
+        3. …
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Public verification page / QR scanning
+        - Partner portal
+        - API
+        - Smart contract / anchoring
+        - Docker / deployment
+        - Documentation
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      placeholder: v1.0.0 or a commit SHA
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, browser, Node.js version, database (PGlite or PostgreSQL), CHAIN_MODE.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant API log lines or browser console output, with secrets removed.
+      render: text

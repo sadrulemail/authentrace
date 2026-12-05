@@ -1,0 +1,164 @@
+import { z } from 'zod';
+
+/** Anvil's first test account: published in Foundry's docs, so anyone can spend from it. Local chains only. */
+export const ANVIL_DEV_PRIVATE_KEY = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
+
+const flag = z.enum(['true', 'false', '1', '0']).transform((value) => value === 'true' || value === '1');
+
+const EnvSchema = z
+  .object({
+    NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+    HOST: z.string().default('0.0.0.0'),
+    PORT: z.coerce.number().int().min(1).max(65535).default(4000),
+    LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+
+    DATABASE_URL: z.string().optional(),
+    PGLITE_DATA_DIR: z.string().default('./data/pglite'),
+
+    JWT_SECRET: z.string().min(32, 'must be at least 32 characters'),
+    JWT_TTL: z.string().default('8h'),
+    KEY_ENCRYPTION_KEY: z
+      .string()
+      .regex(/^[0-9a-fA-F]{64}$/, 'must be 32 bytes, hex encoded (64 characters)'),
+
+    PUBLIC_VERIFY_URL: z.url().default('http://localhost:5173'),
+    PUBLIC_API_URL: z.url().default('http://localhost:4000'),
+    CORS_ORIGINS: z.string().default('http://localhost:5173'),
+    TRUST_PROXY: flag.default(false),
+    GEO_COUNTRY_HEADER: z.string().optional(),
+
+    CHAIN_MODE: z.enum(['disabled', 'evm']).default('disabled'),
+    CHAIN_RPC_URL: z.url().default('http://127.0.0.1:8545'),
+    CHAIN_ID: z.coerce.number().int().positive().default(31337),
+    CHAIN_NAME: z.string().default('Anvil (local)'),
+    CHAIN_PRIVATE_KEY: z
+      .string()
+      .regex(/^0x[0-9a-fA-F]{64}$/, 'must be a 0x-prefixed 32-byte hex key')
+      .optional(),
+    REGISTRY_ADDRESS: z
+      .string()
+      .regex(/^0x[0-9a-fA-F]{40}$/, 'must be a 0x-prefixed address')
+      .optional(),
+    CHAIN_AUTO_DEPLOY: flag.default(false),
+    CHAIN_EXPLORER_URL: z.url().optional(),
+
+    ANCHOR_INTERVAL_SECONDS: z.coerce.number().int().min(0).default(60),
+    ANCHOR_MAX_EVENTS: z.coerce.number().int().min(1).max(10_000).default(1000),
+
+    RISK_MAX_DEVICES: z.coerce.number().int().min(1).default(5),
+    RISK_IMPOSSIBLE_TRAVEL_KMH: z.coerce.number().positive().default(900),
+    MAX_LOT_QUANTITY: z.coerce.number().int().min(1).max(100_000).default(5000),
+    RATE_LIMIT_VERIFY: z.coerce.number().int().min(1).default(30),
+    RATE_LIMIT_LOGIN: z.coerce.number().int().min(1).default(10),
+
+    SEED_DEMO_DATA: flag.default(false),
+  })
+  .superRefine((env, ctx) => {
+    if (env.CHAIN_MODE === 'evm' && !env.CHAIN_PRIVATE_KEY) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['CHAIN_PRIVATE_KEY'],
+        message: 'is required when CHAIN_MODE=evm',
+      });
+    }
+    if (env.CHAIN_MODE === 'evm' && !env.REGISTRY_ADDRESS && !env.CHAIN_AUTO_DEPLOY) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['REGISTRY_ADDRESS'],
+        message: 'is required when CHAIN_MODE=evm, unless CHAIN_AUTO_DEPLOY=true',
+      });
+    }
+    if (env.NODE_ENV === 'production' && /change[-_]?me/i.test(env.JWT_SECRET)) {
+      ctx.addIssue({ code: 'custom', path: ['JWT_SECRET'], message: 'still holds the example value' });
+    }
+    if (env.NODE_ENV === 'production' && /^0+$/.test(env.KEY_ENCRYPTION_KEY)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['KEY_ENCRYPTION_KEY'],
+        message: 'still holds the example value',
+      });
+    }
+    if (env.CHAIN_PRIVATE_KEY?.toLowerCase() === ANVIL_DEV_PRIVATE_KEY && env.CHAIN_ID !== 31337) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['CHAIN_PRIVATE_KEY'],
+        message:
+          "is Anvil's public test key, which must never be used outside a local chain (CHAIN_ID 31337)",
+      });
+    }
+  });
+
+export type Env = z.infer<typeof EnvSchema>;
+
+export interface Config {
+  env: Env['NODE_ENV'];
+  host: string;
+  port: number;
+  logLevel: Env['LOG_LEVEL'];
+  database: { url: string | undefined; pgliteDataDir: string };
+  auth: { jwtSecret: string; jwtTtl: string };
+  keyEncryptionKey: Buffer;
+  publicVerifyUrl: string;
+  publicApiUrl: string;
+  corsOrigins: string[];
+  trustProxy: boolean;
+  geoCountryHeader: string | undefined;
+  chain: {
+    mode: Env['CHAIN_MODE'];
+    rpcUrl: string;
+    chainId: number;
+    chainName: string;
+    privateKey: `0x${string}` | undefined;
+    registryAddress: `0x${string}` | undefined;
+    autoDeploy: boolean;
+    explorerUrl: string | undefined;
+  };
+  anchor: { intervalSeconds: number; maxEvents: number };
+  risk: { maxDistinctDevices: number; impossibleTravelKmh: number };
+  maxLotQuantity: number;
+  /** Requests per minute per client IP. */
+  rateLimit: { verify: number; login: number };
+  seedDemoData: boolean;
+}
+
+/** Validates the environment once at start-up; the process refuses to start on bad configuration. */
+export function loadConfig(source: NodeJS.ProcessEnv = process.env): Config {
+  // Treat `KEY=` lines in .env files as "not set".
+  const cleaned = Object.fromEntries(Object.entries(source).filter(([, value]) => value !== ''));
+  const parsed = EnvSchema.safeParse(cleaned);
+  if (!parsed.success) {
+    throw new Error(`Invalid configuration:\n${z.prettifyError(parsed.error)}`);
+  }
+  const env = parsed.data;
+  return {
+    env: env.NODE_ENV,
+    host: env.HOST,
+    port: env.PORT,
+    logLevel: env.LOG_LEVEL,
+    database: { url: env.DATABASE_URL, pgliteDataDir: env.PGLITE_DATA_DIR },
+    auth: { jwtSecret: env.JWT_SECRET, jwtTtl: env.JWT_TTL },
+    keyEncryptionKey: Buffer.from(env.KEY_ENCRYPTION_KEY, 'hex'),
+    publicVerifyUrl: env.PUBLIC_VERIFY_URL.replace(/\/+$/, ''),
+    publicApiUrl: env.PUBLIC_API_URL.replace(/\/+$/, ''),
+    corsOrigins: env.CORS_ORIGINS.split(',')
+      .map((origin) => origin.trim())
+      .filter(Boolean),
+    trustProxy: env.TRUST_PROXY,
+    geoCountryHeader: env.GEO_COUNTRY_HEADER?.toLowerCase(),
+    chain: {
+      mode: env.CHAIN_MODE,
+      rpcUrl: env.CHAIN_RPC_URL,
+      chainId: env.CHAIN_ID,
+      chainName: env.CHAIN_NAME,
+      privateKey: env.CHAIN_PRIVATE_KEY as `0x${string}` | undefined,
+      registryAddress: env.REGISTRY_ADDRESS as `0x${string}` | undefined,
+      autoDeploy: env.CHAIN_AUTO_DEPLOY,
+      explorerUrl: env.CHAIN_EXPLORER_URL?.replace(/\/+$/, ''),
+    },
+    anchor: { intervalSeconds: env.ANCHOR_INTERVAL_SECONDS, maxEvents: env.ANCHOR_MAX_EVENTS },
+    risk: { maxDistinctDevices: env.RISK_MAX_DEVICES, impossibleTravelKmh: env.RISK_IMPOSSIBLE_TRAVEL_KMH },
+    maxLotQuantity: env.MAX_LOT_QUANTITY,
+    rateLimit: { verify: env.RATE_LIMIT_VERIFY, login: env.RATE_LIMIT_LOGIN },
+    seedDemoData: env.SEED_DEMO_DATA,
+  };
+}

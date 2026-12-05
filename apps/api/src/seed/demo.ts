@@ -1,0 +1,473 @@
+import { completeGtin, type EventLocation, type OrgType } from '@authentrace/core';
+import type { Queryable } from '../db/client.js';
+import type { Actor } from '../domain.js';
+import type { RecordEventInput } from '../services/custody.js';
+import type { Services } from '../services/index.js';
+import type { Logger } from '../services/util.js';
+
+/**
+ * Demo data: three manufacturers (pharma, garment exporter, dairy), their partners, and a month
+ * of supply chain history with the cases the platform exists for: a cloned QR code, a forged
+ * code, an unknown serial, a recalled lot and a cold-chain failure. All organisations are
+ * fictional and every GTIN uses the GS1 restricted-circulation prefix 02 (internal use only).
+ */
+
+export const DEMO_PASSWORD = process.env.SEED_PASSWORD || 'Demo#2026';
+
+export const DEMO_ACCOUNTS = [
+  { email: 'admin@authentrace.test', organization: 'AuthenTrace Operations', type: 'platform' },
+  { email: 'qa@riverstone.test', organization: 'Riverstone Pharmaceuticals Ltd.', type: 'manufacturer' },
+  { email: 'ops@greenloom.test', organization: 'Greenloom Apparel Ltd.', type: 'manufacturer' },
+  { email: 'ops@harvestvalley.test', organization: 'Harvest Valley Dairy Ltd.', type: 'manufacturer' },
+  { email: 'warehouse@deltapharma.test', organization: 'Delta Pharma Distribution', type: 'distributor' },
+  { email: 'dispatch@swiftmove.test', organization: 'SwiftMove Logistics', type: 'logistics' },
+  { email: 'store@citycare.test', organization: 'CityCare Pharmacy', type: 'retailer' },
+  { email: 'store@freshmart.test', organization: 'FreshMart Superstore', type: 'retailer' },
+  { email: 'buyer@nordic-outfitters.test', organization: 'Nordic Outfitters GmbH', type: 'retailer' },
+  {
+    email: 'inspector@ndra.test',
+    organization: 'National Drug Regulatory Authority (demo)',
+    type: 'regulator',
+  },
+] as const;
+
+const PLACES = {
+  gazipur: { name: 'Riverstone Plant 2, Gazipur', country: 'BD', lat: 24.0, lng: 90.42 },
+  tejgaon: { name: 'Delta central warehouse, Tejgaon, Dhaka', country: 'BD', lat: 23.76, lng: 90.39 },
+  dhanmondi: { name: 'CityCare Pharmacy, Dhanmondi, Dhaka', country: 'BD', lat: 23.75, lng: 90.37 },
+  ashulia: { name: 'Greenloom Unit 1, Ashulia', country: 'BD', lat: 23.9, lng: 90.3 },
+  chattogramPort: { name: 'Chattogram Port, container yard 4', country: 'BD', lat: 22.31, lng: 91.8 },
+  hamburg: { name: 'Nordic Outfitters DC, Hamburg', country: 'DE', lat: 53.55, lng: 9.99 },
+  berlin: { name: 'Nordic Outfitters, Berlin Mitte', country: 'DE', lat: 52.52, lng: 13.4 },
+  bogura: { name: 'Harvest Valley dairy, Bogura', country: 'BD', lat: 24.85, lng: 89.37 },
+  gulshan: { name: 'FreshMart Superstore, Gulshan, Dhaka', country: 'BD', lat: 23.79, lng: 90.41 },
+} satisfies Record<string, EventLocation>;
+
+const SCAN_SPOTS = {
+  dhaka: { country: 'BD', lat: 23.78, lng: 90.4 },
+  chattogram: { country: 'BD', lat: 22.36, lng: 91.78 },
+  sylhet: { country: 'BD', lat: 24.9, lng: 91.87 },
+  kolkata: { country: 'IN', lat: 22.57, lng: 88.36 },
+  berlin: { country: 'DE', lat: 52.52, lng: 13.4 },
+};
+type ScanSpot = (typeof SCAN_SPOTS)[keyof typeof SCAN_SPOTS];
+
+const DAY = 86_400_000;
+
+/** A time `days` before now at `hour`:00 UTC, kept in the past so every event is accepted. */
+function daysAgo(days: number, hour = 9): Date {
+  const date = new Date(Date.now() - days * DAY);
+  date.setUTCHours(hour, 0, 0, 0);
+  return date.getTime() > Date.now() ? new Date(Date.now() - 60_000) : date;
+}
+
+const isoDay = (date: Date) => date.toISOString().slice(0, 10);
+
+export async function isDatabaseEmpty(db: Queryable): Promise<boolean> {
+  const { rows } = await db.query<{ count: number }>('SELECT count(*)::int AS count FROM organizations');
+  return rows[0]?.count === 0;
+}
+
+export async function seedDemoData(services: Services, log: Logger): Promise<void> {
+  const { organizations, users, products, lots, custody, verification, anchors, db, vault } = services;
+
+  async function partner(
+    name: string,
+    type: OrgType,
+    country: string,
+    email: string,
+    gs1CompanyPrefix?: string,
+  ): Promise<Actor> {
+    const org = await organizations.create({ name, type, country, gs1CompanyPrefix });
+    const { id } = await users.create({
+      orgId: org.id,
+      email,
+      name: `${name} admin`,
+      role: 'admin',
+      password: DEMO_PASSWORD,
+    });
+    return { userId: id, orgId: org.id, orgType: type, role: 'admin' };
+  }
+
+  await partner('AuthenTrace Operations', 'platform', 'BD', 'admin@authentrace.test');
+  const riverstone = await partner(
+    'Riverstone Pharmaceuticals Ltd.',
+    'manufacturer',
+    'BD',
+    'qa@riverstone.test',
+    '0200001',
+  );
+  const greenloom = await partner(
+    'Greenloom Apparel Ltd.',
+    'manufacturer',
+    'BD',
+    'ops@greenloom.test',
+    '0200002',
+  );
+  const harvest = await partner(
+    'Harvest Valley Dairy Ltd.',
+    'manufacturer',
+    'BD',
+    'ops@harvestvalley.test',
+    '0200003',
+  );
+  const delta = await partner('Delta Pharma Distribution', 'distributor', 'BD', 'warehouse@deltapharma.test');
+  const swift = await partner('SwiftMove Logistics', 'logistics', 'BD', 'dispatch@swiftmove.test');
+  const citycare = await partner('CityCare Pharmacy', 'retailer', 'BD', 'store@citycare.test');
+  const freshmart = await partner('FreshMart Superstore', 'retailer', 'BD', 'store@freshmart.test');
+  const nordic = await partner('Nordic Outfitters GmbH', 'retailer', 'DE', 'buyer@nordic-outfitters.test');
+  const regulator = await partner(
+    'National Drug Regulatory Authority (demo)',
+    'regulator',
+    'BD',
+    'inspector@ndra.test',
+  );
+
+  const record = (
+    actor: Actor,
+    lotId: string,
+    input: Omit<RecordEventInput, 'occurredAt'> & { at: Date },
+  ) => {
+    const { at, ...event } = input;
+    return custody.record(actor, lotId, { ...event, occurredAt: at.toISOString() });
+  };
+  const serialRange = (from: number, to: number, prefix = 'SN') =>
+    Array.from({ length: to - from + 1 }, (_, i) => `${prefix}${String(from + i).padStart(6, '0')}`);
+
+  // ---------------------------------------------------------------- products (Digital Product Passport attributes)
+
+  const napacet = await products.create(riverstone, {
+    gtin: completeGtin('020000100001'),
+    name: 'Napacet 500 mg Tablets',
+    category: 'pharmaceutical',
+    description: 'Paracetamol 500 mg film-coated tablets. Box of 10 blister strips × 10 tablets.',
+    attributes: {
+      genericName: 'Paracetamol',
+      strength: '500 mg',
+      dosageForm: 'Film-coated tablet',
+      packSize: '10 × 10',
+      registrationNo: 'DEMO-0451-2026',
+      storage: 'Store below 30 °C, protect from light',
+      storageMaxC: 30,
+    },
+  });
+  const amoxiriv = await products.create(riverstone, {
+    gtin: completeGtin('020000100002'),
+    name: 'Amoxiriv 250 mg Capsules',
+    category: 'pharmaceutical',
+    description: 'Amoxicillin 250 mg capsules. Box of 3 blister strips × 10 capsules.',
+    attributes: {
+      genericName: 'Amoxicillin trihydrate',
+      strength: '250 mg',
+      dosageForm: 'Hard capsule',
+      packSize: '3 × 10',
+      registrationNo: 'DEMO-0452-2026',
+      storage: 'Store below 25 °C',
+      storageMaxC: 25,
+      prescriptionOnly: true,
+    },
+  });
+  const tee = await products.create(greenloom, {
+    gtin: completeGtin('020000200001'),
+    name: 'Organic Cotton Crew T-Shirt, Indigo',
+    category: 'garment',
+    description: 'Unisex crew-neck T-shirt in 180 gsm organic cotton jersey. Made for export.',
+    attributes: {
+      fibreComposition: '100% organic cotton',
+      fabricWeightGsm: 180,
+      countryOfManufacture: 'BD',
+      factory: 'Greenloom Unit 1, Ashulia',
+      certification: 'Organic content standard (demo certificate OCS-DEMO-2291)',
+      recycledContentPct: 0,
+      carbonFootprintKgCO2e: 2.1,
+      waterUseLitres: 1850,
+      careInstructions: 'Wash at 30 °C, do not tumble dry',
+      repairability: 'Spare thread and care guide included',
+      endOfLife: 'Return to a store take-back bin or textile recycling',
+    },
+  });
+  const doi = await products.create(harvest, {
+    gtin: completeGtin('020000300001'),
+    name: 'Bogura Mishti Doi 500 g',
+    category: 'food',
+    description: 'Traditional sweet yoghurt set in a clay pot.',
+    attributes: {
+      ingredients: 'Pasteurised whole milk, sugar, live cultures',
+      allergens: 'Milk',
+      netWeight: '500 g',
+      origin: 'Bogura, Bangladesh',
+      halal: true,
+      storage: 'Keep refrigerated at 2–8 °C',
+      storageMinC: 2,
+      storageMaxC: 8,
+    },
+  });
+
+  // ---------------------------------------------------------------- Napacet: a healthy chain (and later a clone attack)
+
+  const npc = await lots.create(riverstone, {
+    productId: napacet.id,
+    lot: 'NPC-2611A',
+    quantity: 24,
+    manufacturedOn: isoDay(daysAgo(34)),
+    expiresOn: '2028-10-31',
+    facility: PLACES.gazipur.name,
+    originCountry: 'BD',
+    targetMarket: 'BD',
+    attributes: { certificateOfAnalysis: 'COA-NPC-2611A', releasedBy: 'Quality assurance, Plant 2' },
+    location: { lat: PLACES.gazipur.lat, lng: PLACES.gazipur.lng },
+    occurredAt: daysAgo(34).toISOString(),
+  });
+  await record(riverstone, npc.id, {
+    type: 'shipped',
+    recipientOrgId: delta.orgId,
+    at: daysAgo(32),
+    location: PLACES.gazipur,
+    data: { vehicle: 'Dhaka Metro-Ta 11-2034', temperatureC: 24 },
+  });
+  await record(delta, npc.id, {
+    type: 'received',
+    at: daysAgo(31),
+    location: PLACES.tejgaon,
+    data: { temperatureC: 23, condition: 'Seals intact' },
+  });
+  await record(delta, npc.id, {
+    type: 'stored',
+    at: daysAgo(31, 11),
+    location: PLACES.tejgaon,
+    data: { bay: 'B-14' },
+  });
+  await record(regulator, npc.id, {
+    type: 'inspected',
+    at: daysAgo(29),
+    location: PLACES.tejgaon,
+    data: { result: 'pass', note: 'Routine market-surveillance sample', temperatureC: 22 },
+  });
+  await record(delta, npc.id, {
+    type: 'shipped',
+    recipientOrgId: citycare.orgId,
+    serials: serialRange(1, 12),
+    at: daysAgo(20),
+    location: PLACES.tejgaon,
+    data: { invoice: 'INV-DPD-77810' },
+  });
+  await record(citycare, npc.id, {
+    type: 'received',
+    at: daysAgo(19),
+    location: PLACES.dhanmondi,
+    data: { temperatureC: 25 },
+  });
+  for (const [serial, day] of [
+    ['SN000001', 15],
+    ['SN000002', 13],
+    ['SN000003', 12],
+    ['SN000004', 6],
+    ['SN000005', 2],
+  ] as const) {
+    await record(citycare, npc.id, {
+      type: 'sold',
+      serials: [serial],
+      at: daysAgo(day, 17),
+      location: PLACES.dhanmondi,
+    });
+  }
+
+  // ---------------------------------------------------------------- Amoxiriv: recalled after it reached the pharmacy
+
+  const amx = await lots.create(riverstone, {
+    productId: amoxiriv.id,
+    lot: 'AMX-2610R',
+    quantity: 12,
+    manufacturedOn: isoDay(daysAgo(40)),
+    expiresOn: '2027-09-30',
+    facility: PLACES.gazipur.name,
+    originCountry: 'BD',
+    targetMarket: 'BD',
+    location: { lat: PLACES.gazipur.lat, lng: PLACES.gazipur.lng },
+    occurredAt: daysAgo(40).toISOString(),
+  });
+  await record(riverstone, amx.id, {
+    type: 'shipped',
+    recipientOrgId: delta.orgId,
+    at: daysAgo(38),
+    location: PLACES.gazipur,
+    data: { temperatureC: 22 },
+  });
+  await record(delta, amx.id, {
+    type: 'received',
+    at: daysAgo(37),
+    location: PLACES.tejgaon,
+    data: { temperatureC: 23 },
+  });
+  await record(delta, amx.id, {
+    type: 'shipped',
+    recipientOrgId: citycare.orgId,
+    serials: serialRange(1, 6),
+    at: daysAgo(30),
+    location: PLACES.tejgaon,
+  });
+  await record(citycare, amx.id, { type: 'received', at: daysAgo(29), location: PLACES.dhanmondi });
+  await record(citycare, amx.id, {
+    type: 'sold',
+    serials: ['SN000001', 'SN000002'],
+    at: daysAgo(25, 16),
+    location: PLACES.dhanmondi,
+  });
+
+  // ---------------------------------------------------------------- Greenloom: garment export to Germany
+
+  const glt = await lots.create(greenloom, {
+    productId: tee.id,
+    lot: 'GLT-26-IND',
+    quantity: 16,
+    manufacturedOn: isoDay(daysAgo(28)),
+    facility: PLACES.ashulia.name,
+    originCountry: 'BD',
+    targetMarket: 'DE',
+    serialPrefix: 'GL',
+    attributes: { purchaseOrder: 'PO-NORDIC-4471', sizeRun: 'S–XXL', dyeLot: 'IND-0907' },
+    location: { lat: PLACES.ashulia.lat, lng: PLACES.ashulia.lng },
+    occurredAt: daysAgo(28).toISOString(),
+  });
+  await record(greenloom, glt.id, {
+    type: 'inspected',
+    at: daysAgo(27),
+    location: PLACES.ashulia,
+    data: { result: 'pass', note: 'Pre-shipment inspection, AQL 2.5' },
+  });
+  await record(greenloom, glt.id, {
+    type: 'shipped',
+    recipientOrgId: swift.orgId,
+    at: daysAgo(26),
+    location: PLACES.ashulia,
+    data: { cartons: 2, exportPermit: 'EXP-DEMO-2026-1187' },
+  });
+  await record(swift, glt.id, { type: 'received', at: daysAgo(25), location: PLACES.chattogramPort });
+  await record(swift, glt.id, {
+    type: 'shipped',
+    recipientOrgId: nordic.orgId,
+    at: daysAgo(24),
+    location: PLACES.chattogramPort,
+    data: { vessel: 'MV Demo Trader', container: 'MSKU 123456-7', billOfLading: 'BL-DEMO-0042' },
+  });
+  await record(nordic, glt.id, {
+    type: 'received',
+    at: daysAgo(3),
+    location: PLACES.hamburg,
+    data: { customsEntry: 'DE-DEMO-88172' },
+  });
+  await record(nordic, glt.id, {
+    type: 'sold',
+    serials: serialRange(1, 4, 'GL'),
+    at: daysAgo(2, 14),
+    location: PLACES.berlin,
+  });
+
+  // ---------------------------------------------------------------- Mishti doi: a cold-chain failure in transit
+
+  const hvd = await lots.create(harvest, {
+    productId: doi.id,
+    lot: 'HVD-DOI-1204',
+    quantity: 20,
+    manufacturedOn: isoDay(daysAgo(6)),
+    expiresOn: isoDay(new Date(Date.now() + 8 * DAY)),
+    facility: PLACES.bogura.name,
+    originCountry: 'BD',
+    targetMarket: 'BD',
+    location: { lat: PLACES.bogura.lat, lng: PLACES.bogura.lng },
+    occurredAt: daysAgo(6, 6).toISOString(),
+  });
+  await record(harvest, hvd.id, {
+    type: 'shipped',
+    recipientOrgId: freshmart.orgId,
+    at: daysAgo(5, 22),
+    location: PLACES.bogura,
+    data: { temperatureC: 4, vehicle: 'Reefer truck Bogura-U 14-0021' },
+  });
+  await record(freshmart, hvd.id, {
+    type: 'received',
+    at: daysAgo(4, 7),
+    location: PLACES.gulshan,
+    data: { temperatureC: 12.5, note: 'Reefer unit failed en route; accepted pending review' },
+  });
+  await record(freshmart, hvd.id, {
+    type: 'sold',
+    serials: serialRange(1, 3),
+    at: daysAgo(3, 18),
+    location: PLACES.gulshan,
+  });
+
+  await anchors.anchorPending();
+
+  // The recall comes after the first anchor, so the dashboard shows an event waiting to be anchored.
+  await lots.recall(
+    riverstone,
+    amx.id,
+    'Out-of-specification dissolution results in stability testing (demo).',
+  );
+
+  // ---------------------------------------------------------------- consumer scans
+
+  async function item(lotId: string, serial: string) {
+    const { rows } = await db.query<{ id: string; signature: string }>(
+      'SELECT id, signature FROM items WHERE batch_id = $1 AND serial = $2',
+      [lotId, serial],
+    );
+    if (!rows[0]) throw new Error(`Demo item ${serial} not found`);
+    return rows[0];
+  }
+
+  async function scan(
+    product: { gtin: string },
+    lot: { id: string; lot: string },
+    serial: string,
+    deviceId: string,
+    at: Date,
+    spot: ScanSpot,
+    extra: { pin?: string; signature?: string | null } = {},
+  ) {
+    const signature =
+      extra.signature === undefined ? (await item(lot.id, serial)).signature : (extra.signature ?? undefined);
+    await verification.verify(
+      { gtin: product.gtin, lot: lot.lot, serial, signature, pin: extra.pin, deviceId, ...spot },
+      { at, userAgent: 'AuthenTrace demo seed' },
+    );
+  }
+
+  // Genuine customers.
+  await scan(napacet, npc, 'SN000001', 'demo-device-0001', daysAgo(14, 20), SCAN_SPOTS.dhaka, {
+    pin: vault.itemPin((await item(npc.id, 'SN000001')).id),
+  });
+  await scan(napacet, npc, 'SN000002', 'demo-device-0002', daysAgo(10, 19), SCAN_SPOTS.dhaka);
+  await scan(napacet, npc, 'SN000002', 'demo-device-0002', daysAgo(9, 8), SCAN_SPOTS.dhaka);
+  await scan(tee, glt, 'GL000001', 'demo-device-0101', daysAgo(1, 18), SCAN_SPOTS.berlin);
+  await scan(tee, glt, 'GL000002', 'demo-device-0102', daysAgo(1, 19), SCAN_SPOTS.berlin);
+  await scan(doi, hvd, 'SN000001', 'demo-device-0201', daysAgo(3, 19), SCAN_SPOTS.dhaka);
+  await scan(amoxiriv, amx, 'SN000001', 'demo-device-0301', daysAgo(0, 7), SCAN_SPOTS.dhaka);
+
+  // A genuine Napacet code copied onto counterfeit packs: many devices, a border crossing that
+  // would need a plane, and finally a second claim of the one-time PIN.
+  const clonePin = vault.itemPin((await item(npc.id, 'SN000003')).id);
+  await scan(napacet, npc, 'SN000003', 'demo-device-c001', daysAgo(11, 20), SCAN_SPOTS.dhaka, {
+    pin: clonePin,
+  });
+  await scan(napacet, npc, 'SN000003', 'demo-device-c002', daysAgo(8, 12), SCAN_SPOTS.dhaka);
+  await scan(napacet, npc, 'SN000003', 'demo-device-c003', daysAgo(6, 15), SCAN_SPOTS.chattogram);
+  await scan(napacet, npc, 'SN000003', 'demo-device-c004', daysAgo(5, 10), SCAN_SPOTS.sylhet);
+  await scan(napacet, npc, 'SN000003', 'demo-device-c005', daysAgo(4, 9), SCAN_SPOTS.kolkata);
+  // Kolkata to Dhaka (about 245 km) in ten minutes.
+  const tenMinutesLater = new Date(daysAgo(4, 9).getTime() + 10 * 60_000);
+  await scan(napacet, npc, 'SN000003', 'demo-device-c006', tenMinutesLater, SCAN_SPOTS.dhaka, {
+    pin: clonePin,
+  });
+
+  // A serial that was never issued, and a real serial carrying another unit's signature.
+  await scan(napacet, npc, 'SN999999', 'demo-device-f001', daysAgo(3, 13), SCAN_SPOTS.dhaka, {
+    signature: null,
+  });
+  await scan(napacet, npc, 'SN000004', 'demo-device-f002', daysAgo(2, 16), SCAN_SPOTS.chattogram, {
+    signature: (await item(npc.id, 'SN000005')).signature,
+  });
+
+  log.info(`Demo data loaded: ${DEMO_ACCOUNTS.length} accounts, password "${DEMO_PASSWORD}"`);
+}

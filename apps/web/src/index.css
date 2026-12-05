@@ -1,0 +1,39 @@
+@import 'tailwindcss';
+
+@theme {
+  /* System fonts only: nothing is fetched from third-party font hosts. Bangla falls back to
+     Noto Sans Bengali (Android, Linux) or Nirmala UI (Windows). */
+  --font-sans:
+    'Inter', 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, 'Noto Sans Bengali', 'Nirmala UI',
+    'Vrinda', sans-serif;
+  --font-mono: ui-monospace, 'Cascadia Code', 'SFMono-Regular', Menlo, Consolas, monospace;
+}
+
+@layer base {
+  html {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    @apply bg-slate-50 text-slate-900 antialiased;
+  }
+
+  /* Bangla script needs more room for its vowel signs and conjuncts. */
+  html:lang(bn) body {
+    line-height: 1.65;
+  }
+
+  summary::-webkit-details-marker {
+    display: none;
+  }
+}
+
+@media print {
+  @page {
+    margin: 10mm;
+  }
+
+  body {
+    background: white;
+  }
+}

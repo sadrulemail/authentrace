@@ -1,0 +1,128 @@
+import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
+import { z } from 'zod';
+import { actorOf } from '../plugins/auth.js';
+import type { Services } from '../services/index.js';
+import { assertCanWrite } from '../services/util.js';
+import { countryCode, pagination, secured, verdict } from './schemas.js';
+
+export const publicRoutes =
+  (services: Services): FastifyPluginAsyncZod =>
+  async (app) => {
+    app.post(
+      '/v1/verify',
+      {
+        config: { rateLimit: { max: services.config.rateLimit.verify, timeWindow: '1 minute' } },
+        schema: {
+          tags: ['Public'],
+          summary: 'Verify a product code (what every QR scan calls). Records the scan.',
+          body: z.object({
+            gtin: z.string().min(1).max(32),
+            lot: z.string().min(1).max(64),
+            serial: z.string().min(1).max(64),
+            signature: z.string().max(200).optional(),
+            pin: z.string().max(20).optional(),
+            deviceId: z.string().min(8).max(100),
+            lat: z.number().min(-90).max(90).optional(),
+            lng: z.number().min(-180).max(180).optional(),
+            country: countryCode.optional(),
+          }),
+        },
+      },
+      async (request) => {
+        const header = services.config.geoCountryHeader;
+        const hint = header ? request.headers[header] : undefined;
+        return services.verification.verify(request.body, {
+          userAgent: request.headers['user-agent'],
+          countryHint: typeof hint === 'string' ? hint : undefined,
+        });
+      },
+    );
+
+    app.get(
+      '/v1/public/anchors/:root',
+      {
+        schema: {
+          tags: ['Public'],
+          summary: 'An anchored Merkle root with all its event hashes, for independent re-computation',
+          params: z.object({ root: z.string().regex(/^0x[0-9a-fA-F]{64}$/) }),
+        },
+      },
+      async (request) => services.anchors.publicAnchor(request.params.root),
+    );
+
+    app.get(
+      '/v1/meta',
+      { schema: { tags: ['Public'], summary: 'Platform and blockchain configuration' } },
+      async () => ({
+        name: 'AuthenTrace',
+        version: '1.0.0',
+        verifyBaseUrl: services.config.publicVerifyUrl,
+        chain: services.chain.info,
+      }),
+    );
+
+    app.get('/healthz', { schema: { hide: true } }, async (_request, reply) => {
+      try {
+        await services.db.query('SELECT 1');
+        return { status: 'ok' };
+      } catch {
+        reply.code(503);
+        return { status: 'unavailable' };
+      }
+    });
+
+    // ------------------------------------------------------------------ authenticated insights
+
+    app.get(
+      '/v1/stats',
+      {
+        onRequest: [app.authenticate],
+        schema: { tags: ['Insights'], summary: 'Dashboard figures for your organisation', ...secured },
+      },
+      async (request) => services.insights.stats(actorOf(request)),
+    );
+
+    app.get(
+      '/v1/alerts',
+      {
+        onRequest: [app.authenticate],
+        schema: {
+          tags: ['Insights'],
+          summary: 'Suspicious and counterfeit scans of your products',
+          ...secured,
+          querystring: pagination.extend({ verdict: verdict.optional() }),
+        },
+      },
+      async (request) => services.insights.alerts(actorOf(request), request.query),
+    );
+
+    app.get(
+      '/v1/anchors',
+      {
+        onRequest: [app.authenticate],
+        schema: {
+          tags: ['Anchors'],
+          summary: 'Merkle roots anchored on-chain',
+          ...secured,
+          querystring: pagination,
+        },
+      },
+      async (request) => services.anchors.list(request.query),
+    );
+
+    app.post(
+      '/v1/anchors/run',
+      {
+        onRequest: [app.authenticate],
+        schema: {
+          tags: ['Anchors'],
+          summary: 'Anchor pending events now instead of waiting for the schedule',
+          ...secured,
+        },
+      },
+      async (request) => {
+        assertCanWrite(actorOf(request));
+        return { anchor: await services.anchors.anchorPending() };
+      },
+    );
+  };

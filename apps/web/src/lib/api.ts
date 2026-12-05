@@ -1,0 +1,98 @@
+/** Thin client for the AuthenTrace API. Same-origin by default (Vite or nginx proxies /v1). */
+
+const BASE = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '');
+
+/** Absolute URL of an API path, for links to public JSON documents. */
+export function apiUrl(path: string): string {
+  return `${BASE}${path}`;
+}
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+    readonly details?: unknown,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+
+  /** Field-level messages from a VALIDATION_FAILED response. */
+  get fieldErrors(): Array<{ field: string; message: string }> {
+    return Array.isArray(this.details) ? (this.details as Array<{ field: string; message: string }>) : [];
+  }
+}
+
+let authToken: string | null = null;
+let onUnauthorized: (() => void) | null = null;
+
+export function setAuthToken(token: string | null) {
+  authToken = token;
+}
+
+export function setUnauthorizedHandler(handler: (() => void) | null) {
+  onUnauthorized = handler;
+}
+
+async function send(path: string, init: { method?: 'GET' | 'POST'; body?: unknown; signal?: AbortSignal }) {
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (init.body !== undefined) headers['Content-Type'] = 'application/json';
+  if (authToken) headers.Authorization = `Bearer ${authToken}`;
+
+  let response: Response;
+  try {
+    response = await fetch(`${BASE}${path}`, {
+      method: init.method ?? 'GET',
+      headers,
+      body: init.body === undefined ? undefined : JSON.stringify(init.body),
+      signal: init.signal,
+    });
+  } catch (error) {
+    if ((error as Error).name === 'AbortError') throw error;
+    throw new ApiError(0, 'NETWORK', 'Could not reach the server. Check your connection and try again.');
+  }
+
+  if (!response.ok) {
+    const payload = (await response.json().catch(() => null)) as {
+      error?: { code: string; message: string; details?: unknown };
+    } | null;
+    if (response.status === 401 && authToken) onUnauthorized?.();
+    throw new ApiError(
+      response.status,
+      payload?.error?.code ?? 'HTTP_ERROR',
+      payload?.error?.message ?? `The server answered ${response.status}.`,
+      payload?.error?.details,
+    );
+  }
+  return response;
+}
+
+export async function api<T>(
+  path: string,
+  init: { method?: 'GET' | 'POST'; body?: unknown; signal?: AbortSignal } = {},
+): Promise<T> {
+  const response = await send(path, init);
+  return (await response.json()) as T;
+}
+
+/** Downloads an authenticated response as a file. */
+export async function download(path: string, filename: string): Promise<void> {
+  const response = await send(path, {});
+  const url = URL.createObjectURL(await response.blob());
+  const link = Object.assign(document.createElement('a'), { href: url, download: filename });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** Builds a query string from defined values only. */
+export function query(params: Record<string, string | number | boolean | undefined | null>): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== null && value !== '') search.set(key, String(value));
+  }
+  const text = search.toString();
+  return text ? `?${text}` : '';
+}
