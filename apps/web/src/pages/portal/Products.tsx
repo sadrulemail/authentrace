@@ -1,10 +1,16 @@
 import { gtinCheckDigit, isValidGtin, PRODUCT_CATEGORIES, type ProductCategory } from '@authentrace/core';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Boxes, Package, Plus, Search } from 'lucide-react';
+import { Boxes, FileJson, Package, Pencil, Plus, Search } from 'lucide-react';
 import { useDeferredValue, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import { AttributesEditor, rowsToAttributes, type AttributeRow } from '../../components/AttributesEditor';
 import { CATEGORY_STYLE } from '../../components/domain';
+import {
+  linksToRows,
+  ProductLinksEditor,
+  rowsToLinks,
+  type LinkRow,
+} from '../../components/ProductLinksEditor';
 import {
   Badge,
   Button,
@@ -21,8 +27,8 @@ import {
 } from '../../components/ui';
 import { api, query } from '../../lib/api';
 import { useUser } from '../../lib/auth';
-import { DPP_TEMPLATES, toAttributes } from '../../lib/dpp';
-import { formatDate } from '../../lib/format';
+import { dppField, DPP_TEMPLATES, toAttributes } from '../../lib/dpp';
+import { formatDate, plural } from '../../lib/format';
 import type { Product } from '../../lib/types';
 
 export default function Products() {
@@ -33,6 +39,7 @@ export default function Products() {
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search.trim());
   const [creating, setCreating] = useState(false);
+  const [editing, setEditing] = useState<Product | null>(null);
 
   const products = useQuery({
     queryKey: ['products', category, deferredSearch],
@@ -51,7 +58,8 @@ export default function Products() {
         }
         actions={
           canCreate &&
-          !creating && (
+          !creating &&
+          !editing && (
             <Button icon={Plus} onClick={() => setCreating(true)}>
               New product
             </Button>
@@ -61,6 +69,14 @@ export default function Products() {
 
       {creating && (
         <ProductForm prefix={user.organization.gs1CompanyPrefix} onDone={() => setCreating(false)} />
+      )}
+      {editing && (
+        <ProductForm
+          key={editing.id}
+          prefix={user.organization.gs1CompanyPrefix}
+          product={editing}
+          onDone={() => setEditing(null)}
+        />
       )}
 
       <Card padded={false}>
@@ -112,6 +128,11 @@ export default function Products() {
                   {!isManufacturer && <th className="px-4 py-2.5 font-medium">Manufacturer</th>}
                   <th className="px-4 py-2.5 text-right font-medium">Lots</th>
                   <th className="px-4 py-2.5 font-medium">Registered</th>
+                  {canCreate && (
+                    <th className="px-4 py-2.5 font-medium">
+                      <span className="sr-only">Actions</span>
+                    </th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -127,8 +148,21 @@ export default function Products() {
                             {product.description && (
                               <p className="line-clamp-1 text-xs text-slate-500">{product.description}</p>
                             )}
-                            <p className="mt-1 text-xs text-slate-500">
-                              {Object.keys(product.attributes).length} passport attributes
+                            <p className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-slate-500">
+                              <span>
+                                {plural(Object.keys(product.attributes).length, 'passport attribute')}
+                              </span>
+                              <span aria-hidden>·</span>
+                              <a
+                                href={`/01/${product.gtin}?linkType=linkset`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 text-teal-700 hover:underline"
+                                title="The GS1 Digital Link linkset consumers' apps and partners can read"
+                              >
+                                <FileJson className="size-3.5" aria-hidden />
+                                {plural(product.links.length, 'Digital Link record')}
+                              </a>
                             </p>
                           </div>
                         </div>
@@ -150,6 +184,23 @@ export default function Products() {
                         </Link>
                       </td>
                       <td className="px-4 py-3 text-slate-500">{formatDate(product.createdAt)}</td>
+                      {canCreate && (
+                        <td className="px-4 py-3 text-right">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            icon={Pencil}
+                            disabled={creating || editing?.id === product.id}
+                            onClick={() => {
+                              setCreating(false);
+                              setEditing(product);
+                              window.scrollTo({ top: 0, behavior: 'smooth' });
+                            }}
+                          >
+                            Edit
+                          </Button>
+                        </td>
+                      )}
                     </tr>
                   );
                 })}
@@ -177,20 +228,47 @@ function gtinFeedback(raw: string, prefix: string | null): { ok: boolean; messag
   return { ok: true, message: `Valid GTIN-${digits.length}.` };
 }
 
-function ProductForm({ prefix, onDone }: { prefix: string | null; onDone: () => void }) {
-  const queryClient = useQueryClient();
-  const [form, setForm] = useState({
-    gtin: '',
-    name: '',
-    category: 'pharmaceutical' as ProductCategory,
-    description: '',
-  });
-  const [passport, setPassport] = useState<Record<string, string | boolean>>({});
-  const [extra, setExtra] = useState<AttributeRow[]>([]);
-  const feedback = gtinFeedback(form.gtin, prefix);
+/** Splits stored attributes into the category's passport fields and free-form extras. */
+function splitAttributes(product: Product | undefined) {
+  const passport: Record<string, string | boolean> = {};
+  const extra: AttributeRow[] = [];
+  for (const [key, value] of Object.entries(product?.attributes ?? {})) {
+    if (product && dppField(product.category, key))
+      passport[key] = typeof value === 'boolean' ? value : String(value);
+    else extra.push({ key, value: String(value) });
+  }
+  return { passport, extra };
+}
 
-  const create = useMutation({
-    mutationFn: (body: unknown) => api<Product>('/v1/products', { method: 'POST', body }),
+function ProductForm({
+  prefix,
+  product,
+  onDone,
+}: {
+  prefix: string | null;
+  /** The product to edit; registers a new one when absent. */
+  product?: Product;
+  onDone: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const editing = product !== undefined;
+  const [form, setForm] = useState({
+    gtin: product?.gtin ?? '',
+    name: product?.name ?? '',
+    category: product?.category ?? ('pharmaceutical' as ProductCategory),
+    description: product?.description ?? '',
+  });
+  const [initial] = useState(() => splitAttributes(product));
+  const [passport, setPassport] = useState<Record<string, string | boolean>>(initial.passport);
+  const [extra, setExtra] = useState<AttributeRow[]>(initial.extra);
+  const [links, setLinks] = useState<LinkRow[]>(() => linksToRows(product?.links ?? []));
+  const feedback = editing ? null : gtinFeedback(form.gtin, prefix);
+
+  const save = useMutation({
+    mutationFn: (body: unknown) =>
+      editing
+        ? api<Product>(`/v1/products/${product.id}`, { method: 'PATCH', body })
+        : api<Product>('/v1/products', { method: 'POST', body }),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['products'] });
       onDone();
@@ -199,19 +277,41 @@ function ProductForm({ prefix, onDone }: { prefix: string | null; onDone: () => 
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    create.mutate({
-      gtin: form.gtin.replace(/\s/g, ''),
+    const extras = rowsToAttributes(extra);
+    // Free-form values that were numbers stay numbers when they are left unchanged in type.
+    for (const [key, value] of Object.entries(extras)) {
+      if (typeof product?.attributes[key] === 'number' && typeof value === 'string' && value.trim() !== '') {
+        const number = Number(value);
+        if (Number.isFinite(number)) extras[key] = number;
+      }
+    }
+    const attributes = { ...toAttributes(form.category, passport), ...extras };
+    const common = {
       name: form.name.trim(),
-      category: form.category,
-      description: form.description.trim() || undefined,
-      attributes: { ...toAttributes(form.category, passport), ...rowsToAttributes(extra) },
-    });
+      description: form.description.trim(),
+      attributes,
+      links: rowsToLinks(links),
+    };
+    save.mutate(
+      editing
+        ? common
+        : {
+            ...common,
+            gtin: form.gtin.replace(/\s/g, ''),
+            category: form.category,
+            description: common.description || undefined,
+          },
+    );
   }
 
   return (
     <Card
-      title="Register a product"
-      description="The passport fields depend on the category. Storage temperatures also drive the cold-chain check."
+      title={editing ? `Edit ${product.name}` : 'Register a product'}
+      description={
+        editing
+          ? 'The GTIN and category are fixed: they are part of every code already printed. Changes apply to the next scan.'
+          : 'The passport fields depend on the category. Storage temperatures also drive the cold-chain check.'
+      }
       className="mb-6"
     >
       <form onSubmit={submit} className="space-y-6">
@@ -232,6 +332,7 @@ function ProductForm({ prefix, onDone }: { prefix: string | null; onDone: () => 
                 {...props}
                 required
                 inputMode="numeric"
+                disabled={editing}
                 value={form.gtin}
                 onChange={(event) => setForm({ ...form, gtin: event.target.value })}
                 placeholder={prefix ? `${prefix}…` : undefined}
@@ -242,6 +343,7 @@ function ProductForm({ prefix, onDone }: { prefix: string | null; onDone: () => 
             {(props) => (
               <Select
                 {...props}
+                disabled={editing}
                 value={form.category}
                 onChange={(event) => {
                   setForm({ ...form, category: event.target.value as ProductCategory });
@@ -339,13 +441,25 @@ function ProductForm({ prefix, onDone }: { prefix: string | null; onDone: () => 
           </div>
         </fieldset>
 
-        {create.isError && <ErrorNotice error={create.error} />}
+        <fieldset>
+          <legend className="text-sm font-semibold text-slate-900">GS1 Digital Link records</legend>
+          <p className="mt-1 text-xs text-slate-500">
+            Where the product&apos;s code can lead besides the verification page: leaflets, safety data
+            sheets, certificates. Shown to consumers when they verify a unit and published at{' '}
+            <code className="font-mono">/01/{form.gtin || '{gtin}'}?linkType=linkset</code>.
+          </p>
+          <div className="mt-3">
+            <ProductLinksEditor rows={links} onChange={setLinks} />
+          </div>
+        </fieldset>
+
+        {save.isError && <ErrorNotice error={save.error} />}
         <div className="flex justify-end gap-2">
           <Button variant="secondary" onClick={onDone}>
             Cancel
           </Button>
-          <Button type="submit" loading={create.isPending} disabled={feedback?.ok === false}>
-            Register product
+          <Button type="submit" loading={save.isPending} disabled={feedback?.ok === false}>
+            {editing ? 'Save changes' : 'Register product'}
           </Button>
         </div>
       </form>

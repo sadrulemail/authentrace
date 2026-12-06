@@ -11,7 +11,8 @@ This guide covers the concepts and the common flows.
 
 - JSON over HTTPS, under `/v1`. Request bodies are validated; unknown or malformed fields return
   `400 VALIDATION_FAILED` with per-field `details`.
-- Authenticated endpoints take `Authorization: Bearer <token>` from `POST /v1/auth/login`.
+- Authenticated endpoints take `Authorization: Bearer <token>`: either a session token from
+  `POST /v1/auth/login`, or an organisation [API key](#api-keys) (`atk_…`).
 - Errors share one shape:
 
   ```json
@@ -19,45 +20,97 @@ This guide covers the concepts and the common flows.
   ```
 
 - Lists accept `limit` (1–200, default 50) and `offset`.
-- Rate limits per client IP: `POST /v1/verify` (`RATE_LIMIT_VERIFY`, default 30/min) and sign-in
-  (`RATE_LIMIT_LOGIN`, default 10/min). Exceeding them returns `429 RATE_LIMITED`.
+- Rate limits per client IP: `POST /v1/verify` (`RATE_LIMIT_VERIFY`, default 30/min), sign-in
+  (`RATE_LIMIT_LOGIN`, default 10/min) and `POST /v1/reports` (`RATE_LIMIT_REPORT`, default 5/min).
+  Exceeding them returns `429 RATE_LIMITED`.
 
 ## Endpoints
 
 ### Public (no sign-in)
 
-| Method | Path                           | Purpose                                                          |
-| ------ | ------------------------------ | ---------------------------------------------------------------- |
-| POST   | `/v1/verify`                   | Verify a unit and record the scan (what every QR scan calls)     |
-| GET    | `/v1/public/anchors/:root`     | An anchored Merkle root with all its event hashes                |
-| GET    | `/v1/public/organizations/:id` | An organisation's Ed25519 public key and fingerprint             |
-| GET    | `/v1/meta`                     | Platform name, version, verification URL and blockchain settings |
-| GET    | `/healthz`                     | Liveness and database check                                      |
+| Method | Path                                  | Purpose                                                          |
+| ------ | ------------------------------------- | ---------------------------------------------------------------- |
+| POST   | `/v1/verify`                          | Verify a unit and record the scan (what every QR scan calls)     |
+| POST   | `/v1/reports`                         | Report a problem with a product; returns a reference             |
+| GET    | `/01/{gtin}[/10/{lot}[/21/{serial}]]` | [GS1 Digital Link resolver](#gs1-digital-link-resolver)          |
+| GET    | `/.well-known/gs1resolver`            | Resolver description file                                        |
+| GET    | `/v1/public/anchors/:root`            | An anchored Merkle root with all its event hashes                |
+| GET    | `/v1/public/organizations/:id`        | An organisation's Ed25519 public key and fingerprint             |
+| GET    | `/v1/meta`                            | Platform name, version, verification URL and blockchain settings |
+| GET    | `/healthz`                            | Liveness and database check                                      |
 
-### Partners (sign-in required)
+### Account and team (people only, not API keys)
 
-| Method | Path                     | Purpose                                                              |
-| ------ | ------------------------ | -------------------------------------------------------------------- |
-| POST   | `/v1/auth/login`         | Sign in; returns `{ token, user }`                                   |
-| GET    | `/v1/auth/me`            | The signed-in user and organisation                                  |
-| GET    | `/v1/organizations`      | Partner directory                                                    |
-| POST   | `/v1/organizations`      | Onboard an organisation and its first admin (platform admins)        |
-| GET    | `/v1/products`           | Products (`category`, `search` filters)                              |
-| POST   | `/v1/products`           | Register a product (manufacturers)                                   |
-| GET    | `/v1/products/:id`       | One product                                                          |
-| GET    | `/v1/lots`               | Lots visible to you (`status`, `productId` filters)                  |
-| POST   | `/v1/lots`               | Register a lot: serialises and signs every unit (manufacturers)      |
-| GET    | `/v1/lots/:id`           | Lot detail: custody, status counts, full event history with proofs   |
-| GET    | `/v1/lots/:id/items`     | Units (`status`, `heldByMe` filters)                                 |
-| GET    | `/v1/lots/:id/labels`    | Signed QR codes (SVG) and PINs for printing (the lot's manufacturer) |
-| POST   | `/v1/lots/:id/events`    | Record shipped, received, stored, inspected, sold or decommissioned  |
-| POST   | `/v1/lots/:id/recall`    | Recall a lot (manufacturer or regulator); published on-chain         |
-| GET    | `/v1/lots/:id/integrity` | Full ledger audit: hashes, links, signatures, proofs, on-chain roots |
-| GET    | `/v1/lots/:id/epcis`     | GS1 EPCIS 2.0 JSON-LD export                                         |
-| GET    | `/v1/stats`              | Dashboard figures                                                    |
-| GET    | `/v1/alerts`             | Flagged scans (`verdict` filter)                                     |
-| GET    | `/v1/anchors`            | Anchored Merkle roots and pending event count                        |
-| POST   | `/v1/anchors/run`        | Anchor pending events now                                            |
+| Method | Path                           | Purpose                                                                   |
+| ------ | ------------------------------ | ------------------------------------------------------------------------- |
+| POST   | `/v1/auth/login`               | Sign in; returns `{ token, user }`, or `{ mfaRequired: true, challenge }` |
+| POST   | `/v1/auth/login/mfa`           | Second step: the challenge plus an authenticator or recovery code         |
+| GET    | `/v1/auth/me`                  | The signed-in user and organisation                                       |
+| POST   | `/v1/auth/password`            | Change your password; ends your other sessions, returns a new token       |
+| POST   | `/v1/auth/logout`              | Sign out: this token is refused from then on (204)                        |
+| POST   | `/v1/auth/sessions/revoke`     | Sign out everywhere else; returns a new token                             |
+| POST   | `/v1/auth/mfa/setup`           | Start two-factor setup: secret and `otpauth://` URI                       |
+| POST   | `/v1/auth/mfa/enable`          | Confirm with a code; returns one-time recovery codes                      |
+| POST   | `/v1/auth/mfa/disable`         | Turn two-factor sign-in off (password and a current code)                 |
+| POST   | `/v1/auth/mfa/recovery-codes`  | Replace your recovery codes                                               |
+| GET    | `/v1/users`                    | Your organisation's users (administrators)                                |
+| POST   | `/v1/users`                    | Add a user with a temporary password (administrators)                     |
+| PATCH  | `/v1/users/:id`                | Change a user's name or role, or deactivate them (administrators)         |
+| POST   | `/v1/users/:id/reset-password` | Issue a new temporary password (administrators)                           |
+| GET    | `/v1/audit`                    | Security log (administrators)                                             |
+| POST   | `/v1/organizations`            | Onboard an organisation and its first admin (platform admins)             |
+
+### Partners
+
+The **Scope** column is what an [API key](#api-keys) needs; signed-in users need none.
+
+| Method | Path                         | Scope            | Purpose                                                           |
+| ------ | ---------------------------- | ---------------- | ----------------------------------------------------------------- |
+| GET    | `/v1/organizations`          | `read`           | Partner directory                                                 |
+| GET    | `/v1/products`               | `read`           | Products (`category`, `search` filters)                           |
+| POST   | `/v1/products`               | `products:write` | Register a product (manufacturers)                                |
+| GET    | `/v1/products/:id`           | `read`           | One product                                                       |
+| PATCH  | `/v1/products/:id`           | `products:write` | Edit a product's passport and resolver links                      |
+| GET    | `/v1/lots`                   | `read`           | Lots visible to you (`status`, `productId`, `packable` filters)   |
+| POST   | `/v1/lots`                   | `lots:write`     | Register a lot: serialises and signs every unit (manufacturers)   |
+| GET    | `/v1/lots/:id`               | `read`           | Lot detail: custody, status counts, full history with proofs      |
+| GET    | `/v1/lots/:id/items`         | `read`           | Units (`status`, `heldByMe` filters)                              |
+| GET    | `/v1/lots/:id/labels`        | `labels:read`    | Signed QR codes (SVG) and PINs for printing (the manufacturer)    |
+| POST   | `/v1/lots/:id/events`        | `events:write`   | Record shipped, received, stored, inspected, sold, decommissioned |
+| POST   | `/v1/lots/:id/recall`        | `recalls:write`  | Recall a lot (manufacturer or regulator); published on-chain      |
+| GET    | `/v1/lots/:id/integrity`     | `read`           | Ledger audit: hashes, links, signatures, proofs, on-chain roots   |
+| GET    | `/v1/lots/:id/epcis`         | `read`           | GS1 EPCIS 2.0 JSON-LD export                                      |
+| GET    | `/v1/exports/fsma204`        | `read`           | [FSMA 204 sortable spreadsheet](#fsma-204-sortable-spreadsheet)   |
+| GET    | `/v1/containers`             | `read`           | [Cases and pallets](#cases-and-pallets) (`status` filter)         |
+| POST   | `/v1/containers`             | `events:write`   | Pack units into a new case or pallet                              |
+| GET    | `/v1/containers/:id`         | `read`           | Contents and history                                              |
+| GET    | `/v1/containers/sscc/:sscc`  | `read`           | Look a case up by its scanned SSCC                                |
+| GET    | `/v1/containers/:id/label`   | `read`           | Logistic label: SSCC QR code (SVG) and contents                   |
+| POST   | `/v1/containers/:id/ship`    | `events:write`   | Ship a case with everything in it                                 |
+| POST   | `/v1/containers/:id/receive` | `events:write`   | Receive a case shipped to you                                     |
+| POST   | `/v1/containers/:id/unpack`  | `events:write`   | Unpack a case: its units become loose stock                       |
+| GET    | `/v1/reports`                | `read`           | Consumer reports on your products or stock (`status`, `category`) |
+| PATCH  | `/v1/reports/:id`            | `reports:write`  | Change a report's status, with a note                             |
+| GET    | `/v1/stats`                  | `read`           | Dashboard figures                                                 |
+| GET    | `/v1/alerts`                 | `read`           | Flagged scans (`verdict` filter)                                  |
+| GET    | `/v1/anchors`                | `read`           | Anchored Merkle roots and pending event count                     |
+| POST   | `/v1/anchors/run`            | (people only)    | Anchor pending events now                                         |
+
+### Integrations (administrators, people only)
+
+| Method | Path                                            | Purpose                                        |
+| ------ | ----------------------------------------------- | ---------------------------------------------- |
+| GET    | `/v1/api-keys`                                  | Your organisation's API keys                   |
+| POST   | `/v1/api-keys`                                  | Create a key; the key is in the response, once |
+| DELETE | `/v1/api-keys/:id`                              | Revoke a key                                   |
+| GET    | `/v1/webhooks`                                  | Webhook endpoints                              |
+| POST   | `/v1/webhooks`                                  | Add an endpoint; the secret is returned, once  |
+| PATCH  | `/v1/webhooks/:id`                              | Change URL, events, description, or pause      |
+| DELETE | `/v1/webhooks/:id`                              | Remove an endpoint                             |
+| POST   | `/v1/webhooks/:id/rotate-secret`                | New secret; the old one keeps signing for 24 h |
+| POST   | `/v1/webhooks/:id/test`                         | Send a signed `webhook.test` message now       |
+| GET    | `/v1/webhooks/:id/deliveries`                   | Recent messages with status and response       |
+| POST   | `/v1/webhooks/:id/deliveries/:deliveryId/retry` | Send a message again                           |
 
 ## Flow: from production to a consumer
 
@@ -88,7 +141,7 @@ curl -s $API/v1/lots/$LOT/events -H "authorization: Bearer $TOKEN" -H 'content-t
   \"serials\": [\"SN000001\",\"SN000002\",\"SN000003\",\"SN000004\",\"SN000005\",
                 \"SN000006\",\"SN000007\",\"SN000008\",\"SN000009\",\"SN000010\"],
   \"location\": {\"name\": \"Gazipur plant\", \"country\": \"BD\"},
-  \"data\": {\"temperatureC\": 6, \"reference\": \"INV-2026-1201\"}
+  \"data\": {\"temperatureC\": 6, \"invoice\": \"INV-2026-1201\"}
 }" | jq '{type, itemCount, hash}'
 ```
 
@@ -124,12 +177,145 @@ const ok =
 Then confirm the root on-chain with `AuthenticityRegistry.isAnchored(root)` or
 `verifyEvent(root, eventHash, proof)`.
 
+## Cases and pallets
+
+A case or pallet is a GS1 logistic unit identified by an **SSCC** (AI 00): an extension digit, the
+GS1 Company Prefix, a serial reference and a check digit. Packing needs the organisation's GS1
+Company Prefix (set when the platform onboards it); SSCCs are then issued in sequence.
+
+```bash
+# Lots you can pack from, with the loose units you hold of each ("packableUnits")
+curl -s "$API/v1/lots?packable=true" -H "authorization: Bearer $TOKEN" | jq '.[] | {id, lot, packableUnits}'
+
+# Pack 24 units of a lot (or "serials": [...], or neither for every loose unit you hold)
+CASE=$(curl -s $API/v1/containers -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' -d "{
+  \"kind\": \"case\", \"label\": \"Order 4471\",
+  \"contents\": [{\"lotId\": \"$LOT\", \"quantity\": 24}]
+}" | jq -r .id)
+
+# Ship it; the recipient then calls /receive, and whoever holds it can /unpack it
+curl -s $API/v1/containers/$CASE/ship -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d "{\"recipientOrgId\": \"$DIST\", \"data\": {\"invoice\": \"INV-2026-1202\"}}" | jq '{sscc, status}'
+```
+
+- Packing, shipping, receiving and unpacking append one signed event **per lot inside**, each
+  naming the SSCC in `data.sscc`, so every lot's hash chain stays complete.
+- Units in a case move only with the case: shipping, receiving or selling them one by one is
+  refused until the case is unpacked. Storage and inspection events still apply to them, and a case
+  whose last unit is decommissioned is closed.
+- The label QR code is the GS1 Digital Link `{PUBLIC_VERIFY_URL}/00/{sscc}`; scanning it opens the
+  case in the portal.
+
+## FSMA 204 sortable spreadsheet
+
+The US FDA Food Traceability Rule (21 CFR Part 1, Subpart S) lets FDA ask for an electronic
+sortable spreadsheet of the Key Data Elements (KDEs) of each Critical Tracking Event (CTE) within
+24 hours (§ 1.1455(c)(3)(ii)). `GET /v1/exports/fsma204` returns it as CSV (UTF-8 with a byte
+order mark, so spreadsheet programs open it directly):
+
+- Filters: `lotId`, `gtin` (14 digits), `from` and `to` (inclusive dates, UTC). Without `lotId`,
+  only products in the `food` category are included.
+- One row per transformation (lot creation), shipping and receiving event of the lots you can see,
+  sorted by traceability lot code and time. The TLC is the GS1 element string `(01){GTIN}(10){lot}`.
+- Columns: TLC, product description, GTIN, lot, CTE, date, time, quantity and unit of measure, event
+  location, immediate previous source (receiving), immediate subsequent recipient (shipping), TLC
+  source location, reference document type and number (from `invoice`, `billOfLading`/`bol`,
+  `purchaseOrder`/`po`, `asn` or `reference` in event data), SSCC, recording organisation, event ID
+  and hash.
+- Location descriptions hold the organisation, place and country recorded with each event. The
+  rule also asks for a street address and phone number per location; keep those in your partner
+  records.
+- Cells that a spreadsheet would run as a formula are prefixed with an apostrophe.
+
+## API keys
+
+Administrators create keys under **Integrations** (or `POST /v1/api-keys`) for systems such as an
+ERP, WMS or label printer.
+
+- A key looks like `atk_` followed by 43 characters and is shown **once**; only a keyed hash is
+  stored. Send it as `Authorization: Bearer atk_…`.
+- Each key holds scopes: `read`, `labels:read`, `products:write`, `lots:write`, `events:write`,
+  `recalls:write`, `reports:write`. A route that needs a scope the key lacks returns
+  `403 INSUFFICIENT_SCOPE`; account, team and integration settings return `403 API_KEY_NOT_ALLOWED`.
+- A key acts for its organisation with the rights of the administrator who created it, never more
+  than an operator, and only as a viewer when it holds read scopes only. It stops working when it
+  expires, is revoked, or its creator is deactivated.
+
+## Webhooks
+
+Endpoints subscribe to `scan.flagged`, `report.created`, `report.updated` and `lot.recalled`. An
+organisation receives only what it could see in the portal (a recall, for example, reaches the
+manufacturer and every partner that held or handled the lot). Platform operators and regulators
+receive everything they subscribe to.
+
+```json
+{
+  "type": "lot.recalled",
+  "timestamp": "2026-12-06T09:30:00.000Z",
+  "data": {
+    "lotId": "…",
+    "lot": "AMX-2610R",
+    "gtin": "00200001000027",
+    "reason": "Out-of-specification dissolution results",
+    "portalUrl": "https://verify.example.com/app/lots/…"
+  }
+}
+```
+
+Messages are signed as the
+[Standard Webhooks](https://github.com/standard-webhooks/standard-webhooks/blob/main/spec/standard-webhooks.md)
+specification describes. Each request has `webhook-id`, `webhook-timestamp` and `webhook-signature`
+headers; the signature is `v1,` followed by the base64 HMAC-SHA256 of `{id}.{timestamp}.{body}`,
+keyed with the base64-decoded part of the secret after `whsec_`. Verify it with any Standard
+Webhooks library, or:
+
+```ts
+import { createHmac, timingSafeEqual } from 'node:crypto';
+
+function verify(secret: string, headers: Record<string, string>, rawBody: string): boolean {
+  const id = headers['webhook-id'];
+  const timestamp = Number(headers['webhook-timestamp']);
+  if (!Number.isInteger(timestamp) || Math.abs(Date.now() / 1000 - timestamp) > 300) return false;
+  const key = Buffer.from(secret.replace(/^whsec_/, ''), 'base64');
+  const expected = createHmac('sha256', key).update(`${id}.${timestamp}.${rawBody}`).digest();
+  return (headers['webhook-signature'] ?? '').split(' ').some((entry) => {
+    const [version, value] = entry.split(',');
+    const actual = Buffer.from(value ?? '', 'base64');
+    return version === 'v1' && actual.length === expected.length && timingSafeEqual(actual, expected);
+  });
+}
+```
+
+- Use `webhook-id` to ignore duplicates: a retry carries the same id and body.
+- Any 2xx answer counts as delivered. Other answers and timeouts (`WEBHOOK_TIMEOUT_SECONDS`) are
+  retried after 5 s, 5 min, 30 min, 2 h, 5 h, 10 h, 14 h, 20 h and 24 h (with jitter, honouring
+  `Retry-After`). Redirects are not followed.
+- An endpoint is paused when it answers `410 Gone`, or when every message has failed for about
+  three days; fix it and enable it again in the portal.
+- After a secret rotation, both secrets sign for 24 hours (two `v1,` entries in the header).
+- URLs must use `https` and resolve to public addresses: private, loopback and link-local addresses
+  are refused when the endpoint is saved and again when each message is sent.
+
+## GS1 Digital Link resolver
+
+The QR code URLs are also a GS1-conformant resolver for the platform's GTINs:
+
+- `GET /01/{gtin}/10/{lot}/21/{serial}` from a browser opens the verification page.
+- `?linkType=gs1:epil` (or any link type the product has, such as `gs1:pip`, `gs1:instructions`,
+  `gs1:smpc` or `gs1:certificationInfo`) redirects to that link, choosing the best language from
+  `Accept-Language`. A link type the product does not have returns `404` with the linkset.
+- `?linkType=linkset` or `Accept: application/linkset+json` returns the RFC 9264 linkset.
+- `/.well-known/gs1resolver` describes the resolver.
+
+Manufacturers manage the links per product in the portal (or `PATCH /v1/products/:id`).
+
 ## EPCIS export
 
-`GET /v1/lots/:id/epcis` returns an `EPCISDocument` (schema version 2.0) of `ObjectEvent`s with
-CBV 2.0 business steps and dispositions (`shipping` / `in_transit`, `retail_selling` /
-`retail_sold`, …), unit EPCs as GS1 Digital Link URIs, ILMD with the lot number and expiry on
-commissioning, source and destination parties, geo read points when coordinates were recorded, and
-`gs1:Temperature` sensor reports. Each event also carries its ledger hash, previous hash, signature
-and signer key in `authentrace:` extension fields, so the export stays verifiable outside the
-platform.
+`GET /v1/lots/:id/epcis` returns an `EPCISDocument` (schema version 2.0) with CBV 2.0 business
+steps and dispositions (`shipping` / `in_transit`, `retail_selling` / `retail_sold`, …), unit EPCs
+as GS1 Digital Link URIs, ILMD with the lot number and expiry on commissioning, source and
+destination parties, geo read points when coordinates were recorded, and `gs1:Temperature` sensor
+reports. Handling events are `ObjectEvent`s; packing and unpacking are `AggregationEvent`s with
+the case's SSCC (`https://id.gs1.org/00/{sscc}`) as `parentID` and the units as `childEPCs`. Each
+event also carries its ledger hash, previous hash, signature and signer key in `authentrace:`
+extension fields, so the export stays verifiable outside the platform.

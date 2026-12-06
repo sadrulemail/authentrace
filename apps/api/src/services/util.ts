@@ -1,5 +1,9 @@
+import type { ItemStatus } from '@authentrace/core';
 import type { Actor } from '../domain.js';
 import { forbidden } from '../lib/errors.js';
+
+/** Unit statuses in which the holder can store, inspect, pack or ship a unit. */
+export const HANDLED_STATUSES: readonly ItemStatus[] = ['commissioned', 'in_stock'];
 
 /** Minimal logger contract (satisfied by Fastify's pino logger and by `console`). */
 export interface Logger {
@@ -16,6 +20,13 @@ export function iso(value: unknown): string {
 
 export function isoOrNull(value: unknown): string | null {
   return value === null || value === undefined ? null : iso(value);
+}
+
+/** An ISO country code, or null for anything else (including what CDNs send for unknown and Tor). */
+export function normalizeCountry(value: string | undefined | null): string | null {
+  if (!value) return null;
+  const code = value.trim().toUpperCase();
+  return /^[A-Z]{2}$/.test(code) && code !== 'XX' && code !== 'T1' ? code : null;
 }
 
 /** Viewers can read; admins and operators can change things. */
@@ -56,5 +67,22 @@ export function scanVisibility(actor: Actor, param: string): string {
       return `(s.gtin IN (SELECT gtin FROM products WHERE org_id = ${param}::uuid))`;
     default:
       return `(s.item_id IN (SELECT id FROM items WHERE custodian_org_id = ${param}::uuid))`;
+  }
+}
+
+/**
+ * SQL condition that limits consumer reports (`r`) to those the actor may see: platform operators
+ * and regulators see all, a manufacturer the reports on its products, and other partners the
+ * reports on units they hold.
+ */
+export function reportVisibility(actor: Actor, param: string): string {
+  switch (actor.orgType) {
+    case 'platform':
+    case 'regulator':
+      return `(${param}::uuid IS NOT NULL)`;
+    case 'manufacturer':
+      return `(r.manufacturer_org_id = ${param}::uuid)`;
+    default:
+      return `(r.item_id IN (SELECT id FROM items WHERE custodian_org_id = ${param}::uuid))`;
   }
 }

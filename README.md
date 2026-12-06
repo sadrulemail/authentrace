@@ -71,6 +71,12 @@ phone checks all of it, in English or Bangla, without having to trust anyone.
   reasons in plain language.
 - **One-time scratch-off PIN** that registers the unit to its first buyer. A second claim exposes a
   copied label.
+- **Report a problem** from the verification page (suspected fake, damaged packaging, quality
+  defect, adverse reaction, expired): the brand owner gets a case to work through, and the consumer
+  keeps a reference number.
+- **GS1 Digital Link resolver**: the same URLs answer `?linkType=` requests (patient leaflet,
+  instructions, certificates, recall notices and more) and return an RFC 9264 linkset, with a
+  `/.well-known/gs1resolver` description file.
 - **Verified in the browser**: the page itself re-checks the manufacturer's signature, every record's
   hash and signature, and every Merkle proof, so a compromised server cannot fake a history.
 - **English and Bangla**, mobile first, with labelled controls, visible focus and keyboard support.
@@ -81,11 +87,17 @@ phone checks all of it, in English or Bangla, without having to trust anyone.
   code and a printable label sheet (QR code + scratch-off PIN).
 - **Custody chain**: manufactured → shipped → received → stored → inspected → sold, recorded by each
   partner with time, place, temperature and references. Custody only passes on receipt.
+- **Cases and pallets (SSCC)**: pack units into a case or pallet that gets an SSCC from your GS1
+  Company Prefix, print a 4×6 in logistic label with a GS1 Digital Link QR code, then ship, receive
+  or unpack it in one step. Every lot inside gets its own signed event, and EPCIS exports show
+  packing as AggregationEvents.
 - **Journey timeline** for consumers and a technical timeline with hashes and proofs for partners.
 - **Digital Product Passport** templates per category: active ingredients and storage for medicines;
   fibre composition, recycled content and care for garments; ingredients, allergens and cold chain
   for food.
 - **GS1 EPCIS 2.0 export** (JSON-LD) of any lot, for buyers, auditors and regulators.
+- **FSMA 204 sortable spreadsheet**: transformation, shipping and receiving events with their key
+  data elements, as the CSV the US FDA can request within 24 hours under the Food Traceability Rule.
 
 ### Prevent counterfeit products
 
@@ -109,13 +121,27 @@ phone checks all of it, in English or Bangla, without having to trust anyone.
 - **Append-only ledger** in PostgreSQL, enforced by triggers, plus a one-click **integrity audit** that
   recomputes every hash, link, signature and proof.
 
+### Secure portal and integrations
+
+- **Two-factor authentication** with authenticator apps (TOTP) and one-time recovery codes, account
+  lockout after repeated failed sign-ins, sign-out that ends the session on the server, "sign out
+  everywhere", and temporary passwords that must be replaced at first sign-in.
+- **Team management**: administrators add users as admin, operator or viewer, reset passwords and
+  deactivate accounts. Security-relevant actions go to an append-only security log.
+- **Organisation API keys** for ERP, WMS and label printer integrations, limited to scopes (read,
+  print labels, record events, recall and more), shown once and stored only as keyed hashes.
+- **Webhooks** for flagged scans, consumer reports and recalls, signed as the
+  [Standard Webhooks](https://github.com/standard-webhooks/standard-webhooks/blob/main/spec/standard-webhooks.md)
+  specification describes, sent from a transactional outbox with retries over about three days,
+  and guarded against server-side request forgery.
+
 ### Built for these sectors
 
 | Sector              | What matters                                                      | How AuthenTrace covers it                                                                            |
 | ------------------- | ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
 | **Pharmaceuticals** | Falsified medicines, recalls, DSCSA / EU FMD / DGDA serialisation | Serialised GTIN + lot + serial, verification at the pharmacy counter, expiry checks, instant recalls |
 | **Garments**        | Proof of origin and composition for EU buyers, DPP                | Textile passport (fibre, recycled content, care, repair), export journey, market-diversion alerts    |
-| **Food**            | Cold chain, freshness, FSMA 204 traceability                      | Temperatures on every handover, excursion warnings to consumers, lot-level trace                     |
+| **Food**            | Cold chain, freshness, FSMA 204 traceability                      | Temperatures on every handover, excursion warnings to consumers, FSMA 204 sortable spreadsheet       |
 | **Exporters**       | Buyers ask for verifiable provenance and standard data            | EPCIS 2.0 export, partner portal for importers, signed records any buyer can verify                  |
 
 ## How it works
@@ -241,6 +267,8 @@ in [`.env.example`](.env.example). The ones you will touch first:
 | `RISK_MAX_DEVICES`           | `5`                     | Devices per unit before a clone is suspected                             |
 | `RISK_IMPOSSIBLE_TRAVEL_KMH` | `900`                   | Speed above which two scans cannot be the same unit                      |
 | `RATE_LIMIT_VERIFY`          | `30`                    | Verifications per minute per IP                                          |
+| `RATE_LIMIT_REPORT`          | `5`                     | Consumer problem reports per minute per IP                               |
+| `WEBHOOK_TIMEOUT_SECONDS`    | `15`                    | How long a webhook endpoint has to answer                                |
 | `SEED_DEMO_DATA`             | `false`                 | Load the demo data into an empty database                                |
 
 ### Deploying the registry to a public chain
@@ -300,7 +328,9 @@ pnpm test:contracts   # Foundry unit and fuzz tests (requires Foundry)
 - **API**: end-to-end flows against a real PostgreSQL engine (PGlite in memory): lot registration,
   custody rules, verification verdicts, PINs, anchoring with proofs, on-chain recalls, EPCIS export,
   tamper detection with the database triggers disabled, visibility between partners, rate limits
-  and configuration guards.
+  and configuration guards; two-factor sign-in, lockout and team management; consumer reports;
+  the GS1 resolver; API key scopes and webhook signing, retries and SSRF guards; packing, shipping
+  and unpacking cases; and the FSMA 204 spreadsheet.
 - **Web**: the in-browser audit (including tampered records, forged signatures and wrong proofs),
   code parsing and serial ranges.
 - **Contract**: roles and operator rotation, anchoring, recalls, proof verification against a vector
@@ -311,10 +341,10 @@ CI runs all of it on every pull request, plus the Docker image builds.
 ## Roadmap
 
 - Hardware-backed or partner-held signing keys (HSM / KMS, WebAuthn)
-- Multi-factor authentication and SSO (OIDC) for the portal
-- GS1 Digital Link resolver records (`linkType`) for leaflets, certificates and recall notices
+- Single sign-on (OIDC, SAML) and passkeys for the portal
 - EPCIS 2.0 capture interface for partners' existing systems
-- Aggregation (unit → case → pallet) and SSCC shipping labels
+- Nested aggregation (cases on pallets) and GS1-128 barcodes on logistic labels
+- Full FSMA 204 location descriptions (street address and phone number per location)
 - Offline-first scanning for field inspectors
 
 ## Contributing

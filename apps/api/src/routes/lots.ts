@@ -13,7 +13,9 @@ import {
   lotOrSerial,
   pagination,
   productCategory,
+  productLinks,
   secured,
+  webUrl,
 } from './schemas.js';
 
 export const lotRoutes =
@@ -26,6 +28,7 @@ export const lotRoutes =
     app.get(
       '/v1/products',
       {
+        config: { apiKeyScope: 'read' },
         schema: {
           tags: ['Products'],
           summary: 'List products',
@@ -42,6 +45,7 @@ export const lotRoutes =
     app.post(
       '/v1/products',
       {
+        config: { apiKeyScope: 'products:write' },
         schema: {
           tags: ['Products'],
           summary: 'Register a product (manufacturers)',
@@ -52,7 +56,8 @@ export const lotRoutes =
             category: productCategory,
             description: z.string().max(2000).optional(),
             attributes: attributes.optional(),
-            imageUrl: z.url().max(500).optional(),
+            imageUrl: webUrl.optional(),
+            links: productLinks.optional(),
           }),
         },
       },
@@ -65,8 +70,36 @@ export const lotRoutes =
 
     app.get(
       '/v1/products/:id',
-      { schema: { tags: ['Products'], summary: 'Get a product', ...secured, params: idParams } },
+      {
+        config: { apiKeyScope: 'read' },
+        schema: { tags: ['Products'], summary: 'Get a product', ...secured, params: idParams },
+      },
       async (request) => services.products.get(actorOf(request), request.params.id),
+    );
+
+    app.patch(
+      '/v1/products/:id',
+      {
+        config: { apiKeyScope: 'products:write' },
+        schema: {
+          tags: ['Products'],
+          summary:
+            'Edit a product: name, description, passport attributes, image and GS1 Digital Link records (its manufacturer)',
+          ...secured,
+          params: idParams,
+          body: z
+            .object({
+              name: z.string().min(2).max(160),
+              description: z.string().max(2000),
+              attributes,
+              imageUrl: webUrl.nullable(),
+              links: productLinks,
+            })
+            .partial()
+            .refine((patch) => Object.keys(patch).length > 0, 'nothing to change'),
+        },
+      },
+      async (request) => services.products.update(actorOf(request), request.params.id, request.body),
     );
 
     // ------------------------------------------------------------------ lots
@@ -74,6 +107,7 @@ export const lotRoutes =
     app.get(
       '/v1/lots',
       {
+        config: { apiKeyScope: 'read' },
         schema: {
           tags: ['Lots'],
           summary: 'List production lots visible to your organisation',
@@ -81,15 +115,24 @@ export const lotRoutes =
           querystring: z.object({
             status: z.enum(['active', 'recalled']).optional(),
             productId: z.uuid().optional(),
+            packable: z
+              .enum(['true', 'false'])
+              .optional()
+              .describe('Only lots with loose units you hold, with `packableUnits` for each'),
           }),
         },
       },
-      async (request) => services.lots.list(actorOf(request), request.query),
+      async (request) =>
+        services.lots.list(actorOf(request), {
+          ...request.query,
+          packable: request.query.packable === 'true',
+        }),
     );
 
     app.post(
       '/v1/lots',
       {
+        config: { apiKeyScope: 'lots:write' },
         schema: {
           tags: ['Lots'],
           summary: 'Register a production lot: serialises and signs every unit (manufacturers)',
@@ -127,6 +170,7 @@ export const lotRoutes =
     app.get(
       '/v1/lots/:id',
       {
+        config: { apiKeyScope: 'read' },
         schema: {
           tags: ['Lots'],
           summary: 'Lot detail: custody, status counts and full event history',
@@ -140,6 +184,7 @@ export const lotRoutes =
     app.get(
       '/v1/lots/:id/items',
       {
+        config: { apiKeyScope: 'read' },
         schema: {
           tags: ['Lots'],
           summary: 'Serialised units of a lot',
@@ -161,6 +206,7 @@ export const lotRoutes =
     app.get(
       '/v1/lots/:id/labels',
       {
+        config: { apiKeyScope: 'labels:read' },
         schema: {
           tags: ['Lots'],
           summary:
@@ -176,6 +222,7 @@ export const lotRoutes =
     app.post(
       '/v1/lots/:id/events',
       {
+        config: { apiKeyScope: 'events:write' },
         schema: {
           tags: ['Lots'],
           summary: 'Record a supply chain event (ship, receive, store, inspect, sell, decommission)',
@@ -201,6 +248,7 @@ export const lotRoutes =
     app.post(
       '/v1/lots/:id/recall',
       {
+        config: { apiKeyScope: 'recalls:write' },
         schema: {
           tags: ['Lots'],
           summary: 'Recall a lot (its manufacturer or a regulator); published on-chain when enabled',
@@ -215,6 +263,7 @@ export const lotRoutes =
     app.get(
       '/v1/lots/:id/integrity',
       {
+        config: { apiKeyScope: 'read' },
         schema: {
           tags: ['Lots'],
           summary: 'Audit the lot ledger: hashes, chain links, signatures, Merkle proofs and on-chain roots',
@@ -228,6 +277,7 @@ export const lotRoutes =
     app.get(
       '/v1/lots/:id/epcis',
       {
+        config: { apiKeyScope: 'read' },
         schema: {
           tags: ['Lots'],
           summary: 'Export the lot history as a GS1 EPCIS 2.0 JSON-LD document',

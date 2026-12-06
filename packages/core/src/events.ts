@@ -20,9 +20,16 @@ export type ProductCategory = (typeof PRODUCT_CATEGORIES)[number];
 export const ITEM_STATUSES = ['commissioned', 'in_transit', 'in_stock', 'sold', 'decommissioned'] as const;
 export type ItemStatus = (typeof ITEM_STATUSES)[number];
 
+/** Logistic units identified by an SSCC: units are packed into them and travel with them. */
+export const CONTAINER_KINDS = ['case', 'pallet'] as const;
+export type ContainerKind = (typeof CONTAINER_KINDS)[number];
+
+export const CONTAINER_STATUSES = ['in_stock', 'in_transit', 'unpacked'] as const;
+export type ContainerStatus = (typeof CONTAINER_STATUSES)[number];
+
 /**
- * Supply chain events, modelled on GS1 EPCIS 2.0 business steps
- * (commissioning, shipping, receiving, storing, inspecting, retail_selling, decommissioning, recalling).
+ * Supply chain events, modelled on GS1 EPCIS 2.0 business steps (commissioning, shipping,
+ * receiving, storing, inspecting, retail_selling, decommissioning, recalling, packing, unpacking).
  */
 export const EVENT_TYPES = [
   'commissioned',
@@ -33,6 +40,8 @@ export const EVENT_TYPES = [
   'sold',
   'decommissioned',
   'recalled',
+  'packed',
+  'unpacked',
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
@@ -102,6 +111,20 @@ export const EVENT_TYPE_INFO: Record<EventType, EventTypeInfo> = {
     label: 'Recalled',
     description: 'Lot recalled by the manufacturer or a regulator.',
     allowedOrgTypes: ['manufacturer', 'regulator'],
+    recordable: false,
+    requiresRecipient: false,
+  },
+  packed: {
+    label: 'Packed',
+    description: 'Units packed into a case or pallet identified by an SSCC.',
+    allowedOrgTypes: CUSTODIANS,
+    recordable: false,
+    requiresRecipient: false,
+  },
+  unpacked: {
+    label: 'Unpacked',
+    description: 'Units taken out of their case or pallet.',
+    allowedOrgTypes: CUSTODIANS,
     recordable: false,
     requiresRecipient: false,
   },

@@ -1,6 +1,6 @@
 import { VERDICTS } from '@authentrace/core';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowRight, Bell, Blocks, Boxes, Package, ScanLine, ShieldCheck } from 'lucide-react';
+import { ArrowRight, Bell, Blocks, Boxes, Inbox, Package, ScanLine, ShieldCheck } from 'lucide-react';
 import { Link } from 'react-router';
 import { EVENT_ICON, ITEM_STATUS_STYLE, VERDICT_STYLE, VerdictBadge } from '../../components/domain';
 import { ScanChart } from '../../components/ScanChart';
@@ -31,6 +31,20 @@ export default function Dashboard() {
         title="Dashboard"
         description="Your lots, the units moving through the supply chain, and what consumers found when they checked them."
       />
+
+      {data.reports.open > 0 && (
+        <Link
+          to="/app/reports"
+          className="mb-6 flex items-center gap-3 rounded-xl bg-sky-50 p-4 text-sm text-sky-900 ring-1 ring-sky-200 transition-colors hover:bg-sky-100"
+        >
+          <Inbox className="size-5 shrink-0 text-sky-700" aria-hidden />
+          <span>
+            <span className="font-semibold">{plural(data.reports.open, 'consumer report')}</span> waiting for
+            a response{data.reports.new > 0 && `, ${formatNumber(data.reports.new)} not yet looked at`}.
+          </span>
+          <ArrowRight className="ml-auto size-4 shrink-0" aria-hidden />
+        </Link>
+      )}
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <StatTile icon={Package} label="Products" value={formatNumber(data.products)} />

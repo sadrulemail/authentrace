@@ -1,4 +1,5 @@
 import type { EventPayload, EventType } from './events.js';
+import { ssccDigitalLink } from './gs1.js';
 
 /**
  * GS1 EPCIS 2.0 (JSON-LD) export of a lot's ledger, so partners can load the same history into
@@ -27,7 +28,12 @@ const CBV_MAPPING: Record<EventType, { action: Action; bizStep: string; disposit
   sold: { action: 'OBSERVE', bizStep: 'retail_selling', disposition: 'retail_sold' },
   decommissioned: { action: 'DELETE', bizStep: 'decommissioning', disposition: 'inactive' },
   recalled: { action: 'OBSERVE', bizStep: 'holding', disposition: 'recalled' },
+  packed: { action: 'ADD', bizStep: 'packing', disposition: 'in_progress' },
+  unpacked: { action: 'DELETE', bizStep: 'unpacking' },
 };
+
+/** Packing and unpacking: an AggregationEvent between a case or pallet (SSCC) and its units. */
+const AGGREGATIONS: readonly EventType[] = ['packed', 'unpacked'];
 
 export const EPCIS_CONTEXT = [
   'https://ref.gs1.org/standards/epcis/epcis-context.jsonld',
@@ -43,12 +49,15 @@ export function sgtinDigitalLink(gtin: string, serial: string): string {
 export function toEpcisEvent(event: EpcisSourceEvent): Record<string, unknown> {
   const { payload } = event;
   const mapping = CBV_MAPPING[payload.type];
+  const units = payload.serials.map((serial) => sgtinDigitalLink(payload.gtin, serial));
+  const sscc = typeof payload.data.sscc === 'string' ? payload.data.sscc : null;
+  const aggregation = AGGREGATIONS.includes(payload.type) && sscc !== null;
   const epcisEvent: Record<string, unknown> = {
-    type: 'ObjectEvent',
+    type: aggregation ? 'AggregationEvent' : 'ObjectEvent',
     eventID: `urn:uuid:${event.id}`,
     eventTime: payload.occurredAt,
     eventTimeZoneOffset: '+00:00',
-    epcList: payload.serials.map((serial) => sgtinDigitalLink(payload.gtin, serial)),
+    ...(aggregation ? { parentID: ssccDigitalLink(sscc), childEPCs: units } : { epcList: units }),
     action: mapping.action,
     bizStep: mapping.bizStep,
   };
@@ -73,6 +82,7 @@ export function toEpcisEvent(event: EpcisSourceEvent): Record<string, unknown> {
       { sensorReport: [{ type: 'gs1:Temperature', value: payload.data.temperatureC, uom: 'CEL' }] },
     ];
   }
+  if (sscc && !aggregation) epcisEvent['authentrace:sscc'] = sscc;
   if (location) epcisEvent['authentrace:location'] = location;
   epcisEvent['authentrace:eventHash'] = event.hash;
   epcisEvent['authentrace:prevHash'] = payload.prevHash;

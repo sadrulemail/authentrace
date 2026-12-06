@@ -35,10 +35,13 @@ export function setUnauthorizedHandler(handler: (() => void) | null) {
   onUnauthorized = handler;
 }
 
-async function send(path: string, init: { method?: 'GET' | 'POST'; body?: unknown; signal?: AbortSignal }) {
+type Method = 'GET' | 'POST' | 'PATCH' | 'DELETE';
+
+async function send(path: string, init: { method?: Method; body?: unknown; signal?: AbortSignal }) {
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (init.body !== undefined) headers['Content-Type'] = 'application/json';
-  if (authToken) headers.Authorization = `Bearer ${authToken}`;
+  const token = authToken;
+  if (token) headers.Authorization = `Bearer ${token}`;
 
   let response: Response;
   try {
@@ -57,7 +60,9 @@ async function send(path: string, init: { method?: 'GET' | 'POST'; body?: unknow
     const payload = (await response.json().catch(() => null)) as {
       error?: { code: string; message: string; details?: unknown };
     } | null;
-    if (response.status === 401 && authToken) onUnauthorized?.();
+    // A request sent with a token that has since been replaced (password or 2FA change) must not
+    // sign the user out of the new session.
+    if (response.status === 401 && token && token === authToken) onUnauthorized?.();
     throw new ApiError(
       response.status,
       payload?.error?.code ?? 'HTTP_ERROR',
@@ -70,9 +75,10 @@ async function send(path: string, init: { method?: 'GET' | 'POST'; body?: unknow
 
 export async function api<T>(
   path: string,
-  init: { method?: 'GET' | 'POST'; body?: unknown; signal?: AbortSignal } = {},
+  init: { method?: Method; body?: unknown; signal?: AbortSignal } = {},
 ): Promise<T> {
   const response = await send(path, init);
+  if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
 }
 

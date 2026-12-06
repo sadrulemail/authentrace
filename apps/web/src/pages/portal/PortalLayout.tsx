@@ -2,28 +2,37 @@ import {
   Bell,
   Blocks,
   Boxes,
+  Container,
   Building2,
+  Inbox,
   LayoutDashboard,
   LogOut,
   Menu,
   Package,
+  Plug,
+  UserRound,
+  Users,
   X,
   type LucideIcon,
 } from 'lucide-react';
 import { useState } from 'react';
 import { Link, NavLink, Outlet, ScrollRestoration } from 'react-router';
-import { ORG_STYLE } from '../../components/domain';
+import { ORG_STYLE, ROLE_LABEL } from '../../components/domain';
 import { Logo } from '../../components/Logo';
 import { cx } from '../../components/ui';
 import { useAuth, useUser } from '../../lib/auth';
 
-const NAV: Array<{ to: string; label: string; icon: LucideIcon; end?: boolean }> = [
+const NAV: Array<{ to: string; label: string; icon: LucideIcon; end?: boolean; adminOnly?: boolean }> = [
   { to: '/app', label: 'Dashboard', icon: LayoutDashboard, end: true },
   { to: '/app/products', label: 'Products', icon: Package },
   { to: '/app/lots', label: 'Lots', icon: Boxes },
+  { to: '/app/containers', label: 'Cases and pallets', icon: Container },
   { to: '/app/alerts', label: 'Counterfeit alerts', icon: Bell },
+  { to: '/app/reports', label: 'Consumer reports', icon: Inbox },
   { to: '/app/anchors', label: 'Blockchain anchors', icon: Blocks },
   { to: '/app/partners', label: 'Partners', icon: Building2 },
+  { to: '/app/team', label: 'Team', icon: Users },
+  { to: '/app/integrations', label: 'Integrations', icon: Plug, adminOnly: true },
 ];
 
 export default function PortalLayout() {
@@ -40,25 +49,27 @@ export default function PortalLayout() {
         </Link>
       </div>
       <nav className="flex-1 space-y-0.5 px-3 py-2" aria-label="Portal">
-        {NAV.map(({ to, label, icon: Icon, end }) => (
-          <NavLink
-            key={to}
-            to={to}
-            end={end}
-            onClick={() => setOpen(false)}
-            className={({ isActive }) =>
-              cx(
-                'flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors',
-                isActive
-                  ? 'bg-teal-50 text-teal-800'
-                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900',
-              )
-            }
-          >
-            <Icon className="size-4" aria-hidden />
-            {label}
-          </NavLink>
-        ))}
+        {NAV.filter((item) => !item.adminOnly || user.role === 'admin').map(
+          ({ to, label, icon: Icon, end }) => (
+            <NavLink
+              key={to}
+              to={to}
+              end={end}
+              onClick={() => setOpen(false)}
+              className={({ isActive }) =>
+                cx(
+                  'flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors',
+                  isActive
+                    ? 'bg-teal-50 text-teal-800'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900',
+                )
+              }
+            >
+              <Icon className="size-4" aria-hidden />
+              {label}
+            </NavLink>
+          ),
+        )}
       </nav>
       <div className="border-t border-slate-200 p-4">
         <div className="flex items-start gap-3">
@@ -67,18 +78,34 @@ export default function PortalLayout() {
           </span>
           <div className="min-w-0 flex-1">
             <p className="truncate text-sm font-medium text-slate-900">{user.organization.name}</p>
-            <p className="truncate text-xs text-slate-500">
-              {user.email} · {user.role}
+            <p className="truncate text-xs text-slate-500" title={user.email}>
+              {user.name} · {ROLE_LABEL[user.role]}
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={logout}
-          className="mt-3 flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-        >
-          <LogOut className="size-4" aria-hidden /> Sign out
-        </button>
+        <div className="mt-3 space-y-0.5">
+          <NavLink
+            to="/app/account"
+            onClick={() => setOpen(false)}
+            className={({ isActive }) =>
+              cx(
+                'flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm',
+                isActive
+                  ? 'bg-teal-50 font-medium text-teal-800'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900',
+              )
+            }
+          >
+            <UserRound className="size-4" aria-hidden /> Your account
+          </NavLink>
+          <button
+            type="button"
+            onClick={logout}
+            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+          >
+            <LogOut className="size-4" aria-hidden /> Sign out
+          </button>
+        </div>
       </div>
     </div>
   );

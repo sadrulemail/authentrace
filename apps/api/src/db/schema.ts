@@ -185,4 +185,225 @@ CREATE TRIGGER event_items_no_delete BEFORE DELETE ON event_items FOR EACH ROW E
 CREATE TRIGGER anchors_no_delete BEFORE DELETE ON anchors FOR EACH ROW EXECUTE FUNCTION forbid_delete();
 `,
   },
+  {
+    id: '002_account_security',
+    sql: /* sql */ `
+-- session_version is copied into every session token; raising it ends all of the user's sessions.
+ALTER TABLE users
+  ADD COLUMN active               boolean NOT NULL DEFAULT true,
+  ADD COLUMN session_version      integer NOT NULL DEFAULT 0,
+  ADD COLUMN must_change_password boolean NOT NULL DEFAULT false,
+  ADD COLUMN password_changed_at  timestamptz,
+  ADD COLUMN failed_logins        integer NOT NULL DEFAULT 0 CHECK (failed_logins >= 0),
+  ADD COLUMN locked_until         timestamptz,
+  ADD COLUMN totp_secret          text,
+  ADD COLUMN totp_pending_secret  text,
+  ADD COLUMN totp_enabled_at      timestamptz,
+  ADD COLUMN totp_last_step       bigint,
+  ADD COLUMN recovery_codes       jsonb NOT NULL DEFAULT '[]';
+
+-- Security-relevant actions: sign-ins, second factors, team changes, integrations.
+CREATE TABLE audit_log (
+  id             bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  org_id         uuid REFERENCES organizations (id),
+  user_id        uuid REFERENCES users (id),
+  action         text NOT NULL,
+  target_user_id uuid REFERENCES users (id),
+  details        jsonb NOT NULL DEFAULT '{}',
+  ip             text,
+  created_at     timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX audit_log_org_idx ON audit_log (org_id, id DESC);
+
+CREATE FUNCTION forbid_update() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'rows of % cannot be changed', TG_TABLE_NAME;
+END
+$$;
+CREATE TRIGGER audit_log_no_update BEFORE UPDATE ON audit_log FOR EACH ROW EXECUTE FUNCTION forbid_update();
+CREATE TRIGGER audit_log_no_delete BEFORE DELETE ON audit_log FOR EACH ROW EXECUTE FUNCTION forbid_delete();
+`,
+  },
+  {
+    id: '003_consumer_reports',
+    sql: /* sql */ `
+-- Problems consumers report from the verification page. The code is stored as scanned; the
+-- product, unit and the reporter's own latest scan of it are linked when they can be resolved.
+CREATE TABLE reports (
+  id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  reference           text NOT NULL UNIQUE CHECK (reference ~ '^R-[0-9A-Z]{8}$'),
+  gtin                text NOT NULL,
+  lot                 text,
+  serial              text,
+  product_id          uuid REFERENCES products (id),
+  manufacturer_org_id uuid REFERENCES organizations (id),
+  item_id             uuid REFERENCES items (id),
+  scan_id             uuid REFERENCES scans (id),
+  verdict             text,
+  category            text NOT NULL CHECK (category IN ('suspected_counterfeit', 'damaged_packaging', 'quality_defect', 'adverse_reaction', 'expired', 'other')),
+  description         text NOT NULL CHECK (char_length(description) BETWEEN 10 AND 2000),
+  purchase_place      text CHECK (char_length(purchase_place) <= 200),
+  purchased_on        date,
+  contact             text CHECK (char_length(contact) <= 200),
+  lang                text NOT NULL DEFAULT 'en' CHECK (lang IN ('en', 'bn')),
+  device_hash         text NOT NULL,
+  country             char(2),
+  status              text NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'investigating', 'resolved', 'dismissed')),
+  updated_at          timestamptz NOT NULL DEFAULT now(),
+  created_at          timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX reports_manufacturer_idx ON reports (manufacturer_org_id, created_at DESC);
+CREATE INDEX reports_item_idx ON reports (item_id) WHERE item_id IS NOT NULL;
+CREATE INDEX reports_device_idx ON reports (device_hash, created_at DESC);
+CREATE INDEX reports_open_idx ON reports (created_at DESC) WHERE status IN ('new', 'investigating');
+
+-- Every status change with its note: the case file of a report. Append-only, like the reports
+-- themselves (adverse reaction reports in particular must never disappear).
+CREATE TABLE report_updates (
+  id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  report_id  uuid NOT NULL REFERENCES reports (id),
+  status     text NOT NULL CHECK (status IN ('new', 'investigating', 'resolved', 'dismissed')),
+  note       text CHECK (char_length(note) <= 2000),
+  user_id    uuid NOT NULL REFERENCES users (id),
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX report_updates_report_idx ON report_updates (report_id, id);
+
+CREATE TRIGGER reports_no_delete BEFORE DELETE ON reports FOR EACH ROW EXECUTE FUNCTION forbid_delete();
+CREATE TRIGGER report_updates_no_update BEFORE UPDATE ON report_updates FOR EACH ROW EXECUTE FUNCTION forbid_update();
+CREATE TRIGGER report_updates_no_delete BEFORE DELETE ON report_updates FOR EACH ROW EXECUTE FUNCTION forbid_delete();
+`,
+  },
+  {
+    id: '004_product_links',
+    sql: /* sql */ `
+-- GS1 Digital Link resolver records: [{ type, href, title, lang? }], published at /01/{gtin}?linkType=...
+ALTER TABLE products
+  ADD COLUMN links      jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(links) = 'array'),
+  ADD COLUMN updated_at timestamptz;
+`,
+  },
+  {
+    id: '005_integrations',
+    sql: /* sql */ `
+-- Organisation API keys for systems (ERP, WMS, label printers). Only a keyed hash of each key is
+-- stored: the key itself is shown once, when it is created. A key acts with the rights of the
+-- administrator who created it, capped by its scopes, and stops working when they are deactivated.
+CREATE TABLE api_keys (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  org_id       uuid NOT NULL REFERENCES organizations (id),
+  name         text NOT NULL CHECK (char_length(name) BETWEEN 2 AND 80),
+  prefix       text NOT NULL,
+  key_hash     text NOT NULL UNIQUE,
+  scopes       text[] NOT NULL,
+  created_by   uuid NOT NULL REFERENCES users (id),
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  expires_at   timestamptz,
+  last_used_at timestamptz,
+  revoked_at   timestamptz,
+  revoked_by   uuid REFERENCES users (id),
+  CONSTRAINT api_keys_scopes_valid CHECK (
+    cardinality(scopes) > 0
+    AND scopes <@ ARRAY['read', 'labels:read', 'products:write', 'lots:write', 'events:write', 'recalls:write', 'reports:write']
+  )
+);
+CREATE INDEX api_keys_org_idx ON api_keys (org_id, created_at DESC);
+
+-- Webhook endpoints. Signing secrets are encrypted with the platform key (they must be usable to
+-- sign); after a rotation the previous secret keeps signing alongside the new one for a day.
+CREATE TABLE webhooks (
+  id                         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  org_id                     uuid NOT NULL REFERENCES organizations (id),
+  url                        text NOT NULL CHECK (char_length(url) <= 500),
+  description                text CHECK (char_length(description) <= 200),
+  events                     text[] NOT NULL,
+  secret                     text NOT NULL,
+  previous_secret            text,
+  previous_secret_expires_at timestamptz,
+  active                     boolean NOT NULL DEFAULT true,
+  disabled_reason            text,
+  created_by                 uuid NOT NULL REFERENCES users (id),
+  created_at                 timestamptz NOT NULL DEFAULT now(),
+  updated_at                 timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT webhooks_events_valid CHECK (
+    cardinality(events) > 0
+    AND events <@ ARRAY['scan.flagged', 'report.created', 'report.updated', 'lot.recalled']
+  )
+);
+CREATE INDEX webhooks_org_idx ON webhooks (org_id);
+
+-- The outbox: one row per message and endpoint, written in the same transaction as the change
+-- it reports. The body is stored as sent, so every retry carries (and signs) the same bytes.
+CREATE TABLE webhook_deliveries (
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  webhook_id      uuid NOT NULL REFERENCES webhooks (id) ON DELETE CASCADE,
+  event_type      text NOT NULL,
+  body            text NOT NULL,
+  status          text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'delivered', 'failed')),
+  attempts        integer NOT NULL DEFAULT 0,
+  next_attempt_at timestamptz NOT NULL DEFAULT now(),
+  last_attempt_at timestamptz,
+  response_status integer,
+  duration_ms     integer,
+  last_error      text,
+  delivered_at    timestamptz,
+  created_at      timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX webhook_deliveries_due_idx ON webhook_deliveries (next_attempt_at) WHERE status = 'pending';
+CREATE INDEX webhook_deliveries_webhook_idx ON webhook_deliveries (webhook_id, created_at DESC);
+`,
+  },
+  {
+    id: '006_aggregation',
+    sql: /* sql */ `
+-- Packing units into cases and pallets, recorded as EPCIS aggregation (packed / unpacked) events.
+ALTER TABLE events DROP CONSTRAINT events_type_check;
+ALTER TABLE events ADD CONSTRAINT events_type_check CHECK (type IN (
+  'commissioned', 'shipped', 'received', 'stored', 'inspected', 'sold', 'decommissioned', 'recalled', 'packed', 'unpacked'
+));
+-- Every event about a case carries its SSCC in payload.data.sscc: this finds a case's history.
+CREATE INDEX events_sscc_idx ON events ((payload -> 'data' ->> 'sscc')) WHERE payload -> 'data' ? 'sscc';
+
+-- The last SSCC serial reference an organisation issued (SSCCs are built from its GS1 Company Prefix).
+ALTER TABLE organizations ADD COLUMN sscc_counter bigint NOT NULL DEFAULT 0 CHECK (sscc_counter >= 0);
+
+-- A case or pallet, identified by its Serial Shipping Container Code (GS1 AI 00). It moves as one:
+-- the units inside are shipped and received with it, and leave it only when it is unpacked.
+CREATE TABLE containers (
+  id                       uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  sscc                     text NOT NULL UNIQUE CHECK (sscc ~ '^[0-9]{18}$'),
+  kind                     text NOT NULL CHECK (kind IN ('case', 'pallet')),
+  label                    text CHECK (char_length(label) <= 80),
+  org_id                   uuid NOT NULL REFERENCES organizations (id),
+  custodian_org_id         uuid NOT NULL REFERENCES organizations (id),
+  pending_recipient_org_id uuid REFERENCES organizations (id),
+  status                   text NOT NULL DEFAULT 'in_stock' CHECK (status IN ('in_stock', 'in_transit', 'unpacked')),
+  created_by               uuid REFERENCES users (id),
+  created_at               timestamptz NOT NULL DEFAULT now(),
+  updated_at               timestamptz NOT NULL DEFAULT now(),
+  unpacked_at              timestamptz
+);
+CREATE INDEX containers_custodian_idx ON containers (custodian_org_id, created_at DESC);
+CREATE INDEX containers_org_idx ON containers (org_id, created_at DESC);
+CREATE INDEX containers_pending_idx ON containers (pending_recipient_org_id) WHERE pending_recipient_org_id IS NOT NULL;
+
+ALTER TABLE items ADD COLUMN container_id uuid REFERENCES containers (id);
+CREATE INDEX items_container_idx ON items (container_id) WHERE container_id IS NOT NULL;
+`,
+  },
+  {
+    id: '007_signed_out_sessions',
+    sql: /* sql */ `
+-- Sessions ended by signing out. Every session token carries an id (jti); a token whose id is
+-- listed here is refused, so signing out ends it on the server at once, not when it expires.
+-- Rows are only needed until the token would have expired, and are cleared after that.
+CREATE TABLE revoked_tokens (
+  jti        uuid PRIMARY KEY,
+  user_id    uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  expires_at timestamptz NOT NULL,
+  revoked_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX revoked_tokens_expires_idx ON revoked_tokens (expires_at);
+`,
+  },
 ];

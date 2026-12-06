@@ -1,7 +1,9 @@
 import {
   EVENT_TYPE_INFO,
+  LINK_TYPE_LABELS,
   VERDICT_INFO,
   type EventType,
+  type ProductLinkType,
   type ReasonCode,
   type Verdict,
 } from '@authentrace/core';
@@ -118,6 +120,36 @@ const en = {
   'verify.pinTaken':
     'This pack was already registered with its PIN. If you registered it, you are all set. If the panel on your pack is still unscratched, the pack is likely a copy.',
   'verify.technical': 'Technical details',
+  'verify.links': 'From the manufacturer',
+  'verify.linksIntro': 'Published by {name} for this product.',
+
+  'report.title': 'Something wrong with this product?',
+  'report.intro':
+    'Tell the manufacturer. Regulators and the platform operator can read reports too. We never ask for your name.',
+  'report.open': 'Report a problem',
+  'report.category': 'What is the problem?',
+  'report.cat.suspected_counterfeit': 'I think it is fake',
+  'report.cat.damaged_packaging': 'Damaged or opened packaging',
+  'report.cat.quality_defect': 'Looks, smells or works wrong',
+  'report.cat.adverse_reaction': 'Side effect or reaction after use',
+  'report.cat.expired': 'Sold after its expiry date',
+  'report.cat.other': 'Something else',
+  'report.description': 'What happened?',
+  'report.descriptionHint': 'At least 10 characters. Describe what you noticed.',
+  'report.place': 'Where did you buy it? (optional)',
+  'report.placePlaceholder': 'Shop name and area',
+  'report.date': 'When did you buy it? (optional)',
+  'report.contact': 'Phone or email (optional)',
+  'report.contactHint': 'Only if you want the manufacturer to contact you. Shops never see it.',
+  'report.adverseNote': 'If you feel unwell, contact a doctor or pharmacist first.',
+  'report.submit': 'Send report',
+  'report.cancel': 'Cancel',
+  'report.sent': 'Thank you. Your report was sent to the manufacturer.',
+  'report.duplicate': 'You already reported this today. Your report is with the manufacturer.',
+  'report.reference': 'Your reference',
+  'report.referenceHint': 'Quote it if you contact the manufacturer or the regulator.',
+  'report.error': 'The report could not be sent. Check your connection and try again.',
+  'report.tooMany': 'Too many reports from this phone today. Please try again tomorrow.',
 
   'event.by': 'by {name}',
   'event.to': 'to {name}',
@@ -238,6 +270,36 @@ const bn: Record<Key, string> = {
   'verify.pinTaken':
     'এই প্যাকেটটি আগেই পিন দিয়ে নিবন্ধন করা হয়েছে। আপনি নিজে নিবন্ধন করে থাকলে আর কিছু করতে হবে না। আপনার প্যাকেটের রূপালি অংশটি এখনো ঘষা না হয়ে থাকলে প্যাকেটটি সম্ভবত নকল।',
   'verify.technical': 'কারিগরি তথ্য',
+  'verify.links': 'প্রস্তুতকারকের তথ্য',
+  'verify.linksIntro': 'এই পণ্যের জন্য {name} প্রকাশিত।',
+
+  'report.title': 'এই পণ্যে কোনো সমস্যা?',
+  'report.intro':
+    'প্রস্তুতকারককে জানান। নিয়ন্ত্রক সংস্থা ও প্ল্যাটফর্ম পরিচালকও রিপোর্ট দেখতে পারেন। আমরা কখনো আপনার নাম চাই না।',
+  'report.open': 'সমস্যা জানান',
+  'report.category': 'সমস্যাটি কী?',
+  'report.cat.suspected_counterfeit': 'আমার মনে হয় এটি নকল',
+  'report.cat.damaged_packaging': 'প্যাকেট ছেঁড়া বা খোলা',
+  'report.cat.quality_defect': 'দেখতে, গন্ধে বা কাজে সমস্যা',
+  'report.cat.adverse_reaction': 'ব্যবহারের পর পার্শ্বপ্রতিক্রিয়া',
+  'report.cat.expired': 'মেয়াদ শেষ হওয়ার পর বিক্রি',
+  'report.cat.other': 'অন্য কিছু',
+  'report.description': 'কী ঘটেছে?',
+  'report.descriptionHint': 'অন্তত ১০টি অক্ষর। আপনি কী লক্ষ করেছেন তা লিখুন।',
+  'report.place': 'কোথা থেকে কিনেছেন? (ঐচ্ছিক)',
+  'report.placePlaceholder': 'দোকানের নাম ও এলাকা',
+  'report.date': 'কবে কিনেছেন? (ঐচ্ছিক)',
+  'report.contact': 'ফোন বা ইমেইল (ঐচ্ছিক)',
+  'report.contactHint': 'শুধু যদি চান প্রস্তুতকারক আপনার সাথে যোগাযোগ করুক। দোকান এটি কখনো দেখে না।',
+  'report.adverseNote': 'অসুস্থ বোধ করলে আগে একজন ডাক্তার বা ফার্মাসিস্টের সাথে যোগাযোগ করুন।',
+  'report.submit': 'রিপোর্ট পাঠান',
+  'report.cancel': 'বাতিল',
+  'report.sent': 'ধন্যবাদ। আপনার রিপোর্ট প্রস্তুতকারকের কাছে পাঠানো হয়েছে।',
+  'report.duplicate': 'আপনি আজ এটি আগেই জানিয়েছেন। আপনার রিপোর্ট প্রস্তুতকারকের কাছে আছে।',
+  'report.reference': 'আপনার রেফারেন্স',
+  'report.referenceHint': 'প্রস্তুতকারক বা নিয়ন্ত্রক সংস্থার সাথে যোগাযোগের সময় এটি উল্লেখ করুন।',
+  'report.error': 'রিপোর্ট পাঠানো যায়নি। ইন্টারনেট সংযোগ দেখে আবার চেষ্টা করুন।',
+  'report.tooMany': 'আজ এই ফোন থেকে অনেক রিপোর্ট পাঠানো হয়েছে। অনুগ্রহ করে আগামীকাল আবার চেষ্টা করুন।',
 
   'event.by': '{name} কর্তৃক',
   'event.to': '{name}-এর কাছে',
@@ -307,6 +369,31 @@ const EVENTS_BN: Record<EventType, string> = {
   sold: 'বিক্রি হয়েছে',
   decommissioned: 'বাতিল করা হয়েছে',
   recalled: 'প্রত্যাহার করা হয়েছে',
+  packed: 'কেস বা প্যালেটে প্যাক করা হয়েছে',
+  unpacked: 'কেস বা প্যালেট থেকে খোলা হয়েছে',
+};
+
+const LINK_TYPES_BN: Record<ProductLinkType, string> = {
+  pip: 'পণ্যের তথ্য',
+  instructions: 'ব্যবহারবিধি',
+  epil: 'রোগীর জন্য নির্দেশিকা',
+  smpc: 'পণ্যের বৈশিষ্ট্যের সারসংক্ষেপ (SmPC)',
+  safetyInfo: 'নিরাপত্তা তথ্য',
+  sustainabilityInfo: 'টেকসইতা ও পুনর্ব্যবহার',
+  certificationInfo: 'সনদ ও প্রত্যয়ন',
+  allergenInfo: 'অ্যালার্জেন তথ্য',
+  nutritionalInfo: 'পুষ্টি তথ্য',
+  recipeInfo: 'রেসিপি',
+  consumerHandlingStorageInfo: 'ব্যবহার ও সংরক্ষণ নির্দেশনা',
+  relatedVideo: 'সম্পর্কিত ভিডিও',
+  faqs: 'সাধারণ প্রশ্নোত্তর',
+  support: 'সহায়তা',
+  registerProduct: 'ক্রয় নিবন্ধন',
+  review: 'রিভিউ',
+  whatsInTheBox: 'বাক্সে যা আছে',
+  quickStartGuide: 'দ্রুত শুরুর নির্দেশিকা',
+  brandHomepagePatient: 'রোগীদের জন্য ব্র্যান্ডের তথ্য',
+  brandHomepageClinical: 'চিকিৎসা পেশাজীবীদের জন্য তথ্য',
 };
 
 const DICTIONARIES: Record<Lang, Record<Key, string>> = { en, bn };
@@ -320,6 +407,7 @@ export interface Translator {
   verdict: (verdict: Verdict) => { label: string; summary: string };
   reason: (reason: RiskReason) => string;
   eventLabel: (type: EventType) => string;
+  linkType: (type: ProductLinkType) => string;
 }
 
 interface I18n extends Translator {
@@ -342,6 +430,7 @@ export function translator(lang: Lang): Translator {
     // The English messages from the API carry specifics (distances, dates, countries).
     reason: (reason) => (lang === 'bn' ? (REASONS_BN[reason.code] ?? reason.message) : reason.message),
     eventLabel: (type) => (lang === 'bn' ? EVENTS_BN[type] : EVENT_TYPE_INFO[type].label),
+    linkType: (type) => (lang === 'bn' ? LINK_TYPES_BN[type] : LINK_TYPE_LABELS[type]),
   };
 }
 

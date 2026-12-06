@@ -22,7 +22,8 @@ import { conflict, forbidden, notFound, unprocessable } from '../lib/errors.js';
 import type { EventLedger, EventView, LockedLot } from './ledger.js';
 import type { OrganizationService } from './organizations.js';
 import type { Attributes } from './products.js';
-import { assertCanWrite, iso, lotVisibility, type Logger } from './util.js';
+import { assertCanWrite, HANDLED_STATUSES, iso, lotVisibility, type Logger } from './util.js';
+import type { WebhookService } from './webhooks.js';
 
 export interface CreateLotInput {
   productId: string;
@@ -54,6 +55,8 @@ export interface LotSummary {
   createdAt: string;
   product: { id: string; name: string; gtin: string; category: ProductCategory };
   manufacturer: { id: string; name: string };
+  /** With `packable`: loose units your organisation holds that can go into a case or pallet. */
+  packableUnits?: number;
 }
 
 export interface LotDetail extends LotSummary {
@@ -162,6 +165,7 @@ export class LotService {
     private readonly ledger: EventLedger,
     private readonly vault: KeyVault,
     private readonly chain: ChainGateway,
+    private readonly webhooks: WebhookService,
     private readonly options: { publicVerifyUrl: string; maxLotQuantity: number },
     private readonly log: Logger,
   ) {}
@@ -261,7 +265,11 @@ export class LotService {
 
   async list(
     actor: Actor,
-    filters: { status?: 'active' | 'recalled' | undefined; productId?: string | undefined },
+    filters: {
+      status?: 'active' | 'recalled' | undefined;
+      productId?: string | undefined;
+      packable?: boolean | undefined;
+    },
   ): Promise<LotSummary[]> {
     const params: unknown[] = [actor.orgId];
     const where = [lotVisibility(actor, '$1')];
@@ -273,11 +281,29 @@ export class LotService {
       params.push(filters.productId);
       where.push(`p.id = $${params.length}`);
     }
+    // Loose units the actor holds and may pack: the same rule as a `packed` event (CustodyService).
+    const packable = (statuses: string) =>
+      `pi.custodian_org_id = $1 AND pi.container_id IS NULL AND pi.status = ANY(${statuses}::text[])`;
+    if (filters.packable) {
+      params.push(HANDLED_STATUSES);
+      where.push(
+        `EXISTS (SELECT 1 FROM items pi WHERE pi.batch_id = b.id AND ${packable(`$${params.length}`)})`,
+      );
+    }
     const { rows } = await this.db.query<LotRow>(
       `${LOT_SELECT} WHERE ${where.join(' AND ')} ORDER BY b.created_at DESC LIMIT 500`,
       params,
     );
-    return rows.map(toSummary);
+    const lots = rows.map(toSummary);
+    if (!filters.packable || lots.length === 0) return lots;
+
+    const { rows: counts } = await this.db.query<{ batch_id: string; count: number }>(
+      `SELECT pi.batch_id, count(*)::int AS count FROM items pi
+       WHERE pi.batch_id = ANY($3::uuid[]) AND ${packable('$2')} GROUP BY pi.batch_id`,
+      [actor.orgId, HANDLED_STATUSES, lots.map((lot) => lot.id)],
+    );
+    const byLot = new Map(counts.map((row) => [row.batch_id, row.count]));
+    return lots.map((lot) => ({ ...lot, packableUnits: byLot.get(lot.id) ?? 0 }));
   }
 
   private async getRow(actor: Actor, lotId: string, db: Queryable = this.db): Promise<LotRow> {
@@ -463,9 +489,29 @@ export class LotService {
         items,
         recordedBy: actor.userId,
       });
-      await tx.query(
-        `UPDATE batches SET status = 'recalled', recall_reason = $2, recalled_at = now() WHERE id = $1`,
+      const { rows: recalled } = await tx.query<{ recalled_at: Date }>(
+        `UPDATE batches SET status = 'recalled', recall_reason = $2, recalled_at = now() WHERE id = $1
+         RETURNING recalled_at`,
         [lotId, reason],
+      );
+      await this.webhooks.publish(
+        tx,
+        {
+          type: 'lot.recalled',
+          data: {
+            lotId,
+            lot: row.lot,
+            gtin: row.gtin,
+            productName: row.product_name,
+            manufacturer: { id: row.manufacturer_id, name: row.manufacturer_name },
+            reason,
+            units: items.length,
+            recalledAt: iso(recalled[0]!.recalled_at),
+            recalledBy: { id: signer.id, name: signer.name },
+          },
+          portalPath: `/app/lots/${lotId}`,
+        },
+        { lotId },
       );
     });
 

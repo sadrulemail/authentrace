@@ -69,7 +69,19 @@ export async function isDatabaseEmpty(db: Queryable): Promise<boolean> {
 }
 
 export async function seedDemoData(services: Services, log: Logger): Promise<void> {
-  const { organizations, users, products, lots, custody, verification, anchors, db, vault } = services;
+  const {
+    organizations,
+    users,
+    products,
+    lots,
+    custody,
+    containers,
+    verification,
+    anchors,
+    reports,
+    db,
+    vault,
+  } = services;
 
   async function partner(
     name: string,
@@ -111,8 +123,14 @@ export async function seedDemoData(services: Services, log: Logger): Promise<voi
     'ops@harvestvalley.test',
     '0200003',
   );
-  const delta = await partner('Delta Pharma Distribution', 'distributor', 'BD', 'warehouse@deltapharma.test');
-  const swift = await partner('SwiftMove Logistics', 'logistics', 'BD', 'dispatch@swiftmove.test');
+  const delta = await partner(
+    'Delta Pharma Distribution',
+    'distributor',
+    'BD',
+    'warehouse@deltapharma.test',
+    '0200004',
+  );
+  const swift = await partner('SwiftMove Logistics', 'logistics', 'BD', 'dispatch@swiftmove.test', '0200005');
   const citycare = await partner('CityCare Pharmacy', 'retailer', 'BD', 'store@citycare.test');
   const freshmart = await partner('FreshMart Superstore', 'retailer', 'BD', 'store@freshmart.test');
   const nordic = await partner('Nordic Outfitters GmbH', 'retailer', 'DE', 'buyer@nordic-outfitters.test');
@@ -150,6 +168,27 @@ export async function seedDemoData(services: Services, log: Logger): Promise<voi
       storage: 'Store below 30 °C, protect from light',
       storageMaxC: 30,
     },
+    // GS1 Digital Link records (demo addresses on the reserved .example domain).
+    links: [
+      {
+        type: 'epil',
+        href: 'https://riverstone.example/leaflets/napacet-500-en.pdf',
+        title: 'Patient information leaflet',
+        lang: 'en',
+      },
+      {
+        type: 'epil',
+        href: 'https://riverstone.example/leaflets/napacet-500-bn.pdf',
+        title: 'রোগীর জন্য তথ্যপত্র',
+        lang: 'bn',
+      },
+      {
+        type: 'smpc',
+        href: 'https://riverstone.example/smpc/napacet-500.pdf',
+        title: 'Summary of product characteristics',
+        lang: 'en',
+      },
+    ],
   });
   const amoxiriv = await products.create(riverstone, {
     gtin: completeGtin('020000100002'),
@@ -185,6 +224,18 @@ export async function seedDemoData(services: Services, log: Logger): Promise<voi
       repairability: 'Spare thread and care guide included',
       endOfLife: 'Return to a store take-back bin or textile recycling',
     },
+    links: [
+      {
+        type: 'sustainabilityInfo',
+        href: 'https://greenloom.example/passport/crew-tee-indigo',
+        title: 'Impact report and take-back programme',
+      },
+      {
+        type: 'certificationInfo',
+        href: 'https://greenloom.example/certificates/ocs-demo-2291',
+        title: 'Organic content certificate',
+      },
+    ],
   });
   const doi = await products.create(harvest, {
     gtin: completeGtin('020000300001'),
@@ -201,6 +252,13 @@ export async function seedDemoData(services: Services, log: Logger): Promise<voi
       storageMinC: 2,
       storageMaxC: 8,
     },
+    links: [
+      {
+        type: 'nutritionalInfo',
+        href: 'https://harvestvalley.example/mishti-doi/nutrition',
+        title: 'Nutrition facts per 100 g',
+      },
+    ],
   });
 
   // ---------------------------------------------------------------- Napacet: a healthy chain (and later a clone attack)
@@ -397,6 +455,24 @@ export async function seedDemoData(services: Services, log: Logger): Promise<voi
     location: PLACES.gulshan,
   });
 
+  // ---------------------------------------------------------------- a case of Napacet on its way to the pharmacy
+
+  // Delta packs the rest of its Napacet stock into a case (an SSCC from its GS1 Company Prefix)
+  // and ships it; CityCare receives the case, and every unit in it, in one step.
+  const restock = await containers.pack(delta, {
+    kind: 'case',
+    label: 'CityCare restock',
+    contents: [{ lotId: npc.id, serials: serialRange(13, 24) }],
+    location: PLACES.tejgaon,
+    occurredAt: daysAgo(1, 9).toISOString(),
+  });
+  await containers.ship(delta, restock.id, {
+    recipientOrgId: citycare.orgId,
+    location: PLACES.tejgaon,
+    occurredAt: daysAgo(1, 11).toISOString(),
+    data: { invoice: 'INV-DPD-78102' },
+  });
+
   await anchors.anchorPending();
 
   // The recall comes after the first anchor, so the dashboard shows an event waiting to be anchored.
@@ -467,6 +543,43 @@ export async function seedDemoData(services: Services, log: Logger): Promise<voi
   });
   await scan(napacet, npc, 'SN000004', 'demo-device-f002', daysAgo(2, 16), SCAN_SPOTS.chattogram, {
     signature: (await item(npc.id, 'SN000005')).signature,
+  });
+
+  // ---------------------------------------------------------------- consumer reports
+
+  // The last buyer of a cloned Napacet pack reports it; Riverstone's QA team picks it up.
+  const fakePack = await reports.submit({
+    gtin: napacet.gtin,
+    lot: npc.lot,
+    serial: 'SN000003',
+    category: 'suspected_counterfeit',
+    description:
+      'The app said this PIN was already used. The print on the blister foil is blurry and the box is lighter than usual.',
+    purchasePlace: 'Roadside pharmacy near Kawran Bazar, Dhaka',
+    purchasedOn: isoDay(daysAgo(4)),
+    contact: '+880 1700-000000 (demo)',
+    lang: 'en',
+    deviceId: 'demo-device-c006',
+  });
+  const { rows: fakePackRows } = await db.query<{ id: string }>(
+    'SELECT id FROM reports WHERE reference = $1',
+    [fakePack.reference],
+  );
+  await reports.update(riverstone, fakePackRows[0]!.id, {
+    status: 'investigating',
+    note: 'Matches the cloned code SN000003 in our alerts. Market inspection requested in Kawran Bazar.',
+  });
+  // A Bangla report about the yoghurt whose cold chain broke in transit.
+  await reports.submit({
+    gtin: doi.gtin,
+    lot: hvd.lot,
+    serial: 'SN000001',
+    category: 'quality_defect',
+    description: 'দইটা খুব টক আর গন্ধও ভালো না। কেনার দিনই খুলেছিলাম।',
+    purchasePlace: 'FreshMart, Gulshan',
+    purchasedOn: isoDay(daysAgo(3)),
+    lang: 'bn',
+    deviceId: 'demo-device-0201',
   });
 
   log.info(`Demo data loaded: ${DEMO_ACCOUNTS.length} accounts, password "${DEMO_PASSWORD}"`);

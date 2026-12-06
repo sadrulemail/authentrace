@@ -1,11 +1,28 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import type { IncomingMessage } from 'node:http';
 import { fileURLToPath } from 'node:url';
+import type { ProxyOptions } from 'vite';
 import { defineConfig } from 'vitest/config';
 
 // In development the API runs separately; Vite forwards API calls to it so the app stays same-origin.
 const apiTarget = process.env.API_PROXY_TARGET ?? 'http://localhost:4000';
-const proxy = { '/v1': apiTarget, '/docs': apiTarget, '/healthz': apiTarget };
+
+/** Like docker/nginx.conf: GS1 resolver requests go to the API, browsers get the verification page. */
+function forResolverOnly(req: IncomingMessage): string | undefined {
+  const url = new URL(req.url ?? '/', 'http://localhost');
+  const resolver =
+    url.searchParams.has('linkType') || /application\/(linkset\+)?json/i.test(req.headers.accept ?? '');
+  return resolver ? undefined : req.url;
+}
+
+const proxy: Record<string, string | ProxyOptions> = {
+  '/v1': apiTarget,
+  '/docs': apiTarget,
+  '/healthz': apiTarget,
+  '/.well-known/gs1resolver': apiTarget,
+  '/01/': { target: apiTarget, bypass: forResolverOnly },
+};
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],

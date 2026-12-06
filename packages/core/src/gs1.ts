@@ -59,6 +59,39 @@ export function normalizeGtin(gtin: string): string {
   return trimmed.padStart(14, '0');
 }
 
+/**
+ * Serial Shipping Container Code (GS1 AI 00): the identity of a case or pallet. 18 digits: an
+ * extension digit, the GS1 Company Prefix, a serial reference and a mod-10 check digit
+ * (GS1 General Specifications §2.2.1).
+ */
+export function isValidSscc(sscc: string): boolean {
+  return /^\d{18}$/.test(sscc) && gtinCheckDigit(sscc.slice(0, 17)) === sscc.charCodeAt(17) - 48;
+}
+
+/** Builds an SSCC from an extension digit, a GS1 Company Prefix (6-12 digits) and a serial reference. */
+export function buildSscc(
+  extension: number,
+  companyPrefix: string,
+  serialReference: bigint | number,
+): string {
+  if (!Number.isInteger(extension) || extension < 0 || extension > 9) {
+    throw new RangeError('The extension digit is 0 to 9');
+  }
+  if (!/^\d{6,12}$/.test(companyPrefix)) throw new RangeError('A GS1 Company Prefix has 6 to 12 digits');
+  const width = 16 - companyPrefix.length;
+  const reference = BigInt(serialReference);
+  if (reference < 0n || reference >= 10n ** BigInt(width)) {
+    throw new RangeError(`The serial reference must fit in ${width} digits`);
+  }
+  const body = `${extension}${companyPrefix}${reference.toString().padStart(width, '0')}`;
+  return `${body}${gtinCheckDigit(body)}`;
+}
+
+/** The GS1 Digital Link URI of a case or pallet, as EPCIS 2.0 accepts it. */
+export function ssccDigitalLink(sscc: string, baseUrl = 'https://id.gs1.org'): string {
+  return `${baseUrl.replace(/\/+$/, '')}/00/${sscc}`;
+}
+
 /** Appends the check digit to a GTIN body (7, 11, 12 or 13 digits) and returns the 14-digit GTIN. */
 export function completeGtin(body: string): string {
   if (!/^(\d{7}|\d{11}|\d{12}|\d{13})$/.test(body)) {

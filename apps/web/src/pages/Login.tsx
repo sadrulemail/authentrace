@@ -1,4 +1,4 @@
-import { ArrowLeft, LogIn } from 'lucide-react';
+import { ArrowLeft, LogIn, ShieldCheck } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router';
 import { ORG_STYLE } from '../components/domain';
@@ -22,29 +22,58 @@ const DEMO_ACCOUNTS: Array<{ email: string; organization: string; type: OrgType 
 const SHOW_DEMO = import.meta.env.DEV || import.meta.env.VITE_DEMO_ACCOUNTS === 'true';
 
 export default function Login() {
-  const { user, login } = useAuth();
+  const { user, login, completeMfa } = useAuth();
   const navigate = useNavigate();
   const [search] = useSearchParams();
   const next = search.get('next')?.startsWith('/app') ? search.get('next')! : '/app';
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  /** Set once the password is accepted and the account asks for its second factor. */
+  const [challenge, setChallenge] = useState<string | null>(null);
+  const [code, setCode] = useState('');
   const [error, setError] = useState<unknown>(null);
   const [pending, setPending] = useState(false);
 
   if (user) return <Navigate to={next} replace />;
 
-  async function submit(event: FormEvent) {
-    event.preventDefault();
+  async function run(step: () => Promise<void>) {
     setPending(true);
     setError(null);
     try {
-      await login(email, password);
-      navigate(next, { replace: true });
+      await step();
     } catch (caught) {
       setError(caught);
     } finally {
       setPending(false);
     }
+  }
+
+  function submitPassword(event: FormEvent) {
+    event.preventDefault();
+    void run(async () => {
+      const outcome = await login(email, password);
+      if (outcome.status === 'mfa') {
+        setPassword('');
+        setChallenge(outcome.challenge);
+      } else {
+        navigate(next, { replace: true });
+      }
+    });
+  }
+
+  function submitCode(event: FormEvent) {
+    event.preventDefault();
+    if (!challenge) return;
+    void run(async () => {
+      await completeMfa(challenge, code.trim());
+      navigate(next, { replace: true });
+    });
+  }
+
+  function startOver() {
+    setChallenge(null);
+    setCode('');
+    setError(null);
   }
 
   return (
@@ -55,40 +84,84 @@ export default function Login() {
         </Link>
         <div className="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center py-10">
           <Logo className="text-xl" />
-          <h1 className="mt-8 text-2xl font-semibold tracking-tight">Sign in to the partner portal</h1>
-          <p className="mt-1 text-sm text-slate-600">
-            For manufacturers, distributors, logistics providers, retailers and regulators.
-          </p>
-          <form onSubmit={submit} className="mt-8 space-y-4">
-            <Field label="Email">
-              {(props) => (
-                <Input
-                  {...props}
-                  type="email"
-                  autoComplete="username"
-                  required
-                  value={email}
-                  onChange={(event) => setEmail(event.target.value)}
-                />
-              )}
-            </Field>
-            <Field label="Password">
-              {(props) => (
-                <Input
-                  {...props}
-                  type="password"
-                  autoComplete="current-password"
-                  required
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
-                />
-              )}
-            </Field>
-            {error !== null && <ErrorNotice error={error} />}
-            <Button type="submit" className="w-full" loading={pending} icon={LogIn}>
-              Sign in
-            </Button>
-          </form>
+          {challenge ? (
+            <>
+              <h1 className="mt-8 flex items-center gap-2 text-2xl font-semibold tracking-tight">
+                <ShieldCheck className="size-6 text-teal-700" aria-hidden /> Two-factor sign-in
+              </h1>
+              <p className="mt-1 text-sm text-slate-600">
+                Enter the 6-digit code from your authenticator app for {email}. Lost your phone? Enter one of
+                your recovery codes instead.
+              </p>
+              <form onSubmit={submitCode} className="mt-8 space-y-4">
+                <Field label="Code">
+                  {(props) => (
+                    <Input
+                      {...props}
+                      required
+                      autoFocus
+                      autoComplete="one-time-code"
+                      inputMode="text"
+                      spellCheck={false}
+                      maxLength={20}
+                      placeholder="123456"
+                      className="font-mono tracking-widest"
+                      value={code}
+                      onChange={(event) => setCode(event.target.value)}
+                    />
+                  )}
+                </Field>
+                {error !== null && <ErrorNotice error={error} />}
+                <Button type="submit" className="w-full" loading={pending} icon={ShieldCheck}>
+                  Verify
+                </Button>
+                <button
+                  type="button"
+                  onClick={startOver}
+                  className="w-full text-center text-sm text-slate-500 hover:text-slate-900"
+                >
+                  Use a different account
+                </button>
+              </form>
+            </>
+          ) : (
+            <>
+              <h1 className="mt-8 text-2xl font-semibold tracking-tight">Sign in to the partner portal</h1>
+              <p className="mt-1 text-sm text-slate-600">
+                For manufacturers, distributors, logistics providers, retailers and regulators.
+              </p>
+              <form onSubmit={submitPassword} className="mt-8 space-y-4">
+                <Field label="Email">
+                  {(props) => (
+                    <Input
+                      {...props}
+                      type="email"
+                      autoComplete="username"
+                      required
+                      value={email}
+                      onChange={(event) => setEmail(event.target.value)}
+                    />
+                  )}
+                </Field>
+                <Field label="Password">
+                  {(props) => (
+                    <Input
+                      {...props}
+                      type="password"
+                      autoComplete="current-password"
+                      required
+                      value={password}
+                      onChange={(event) => setPassword(event.target.value)}
+                    />
+                  )}
+                </Field>
+                {error !== null && <ErrorNotice error={error} />}
+                <Button type="submit" className="w-full" loading={pending} icon={LogIn}>
+                  Sign in
+                </Button>
+              </form>
+            </>
+          )}
         </div>
       </div>
 
