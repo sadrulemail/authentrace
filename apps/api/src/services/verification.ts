@@ -1,6 +1,7 @@
 import {
   assessRisk,
   computeEventHash,
+  FLAGGED_VERDICTS,
   isValidGtin,
   keyFingerprint,
   verifyEventSignature,
@@ -11,17 +12,19 @@ import {
   type ItemStatus,
   type PinStatus,
   type ProductCategory,
+  type ProductLink,
   type RiskAssessment,
   type RiskPolicy,
   type ScanSample,
   type SignatureStatus,
 } from '@authentrace/core';
 import type { ChainGateway } from '../chain/index.js';
-import type { Database } from '../db/client.js';
+import type { Database, Queryable } from '../db/client.js';
 import type { KeyVault } from '../lib/crypto.js';
 import type { EventLedger, EventView } from './ledger.js';
 import type { Attributes } from './products.js';
-import { iso, isoOrNull } from './util.js';
+import { iso, isoOrNull, normalizeCountry } from './util.js';
+import type { WebhookService } from './webhooks.js';
 
 export interface VerifyInput {
   gtin: string;
@@ -67,18 +70,12 @@ interface ItemRow {
   category: ProductCategory;
   description: string;
   product_attributes: Attributes;
+  product_links: ProductLink[];
   image_url: string | null;
   org_id: string;
   org_name: string;
   org_country: string;
   public_key: Hex;
-}
-
-function normalizeCountry(value: string | undefined | null): string | null {
-  if (!value) return null;
-  const code = value.trim().toUpperCase();
-  // XX and T1 are what CDNs send for "unknown" and Tor.
-  return /^[A-Z]{2}$/.test(code) && code !== 'XX' && code !== 'T1' ? code : null;
 }
 
 /** Coordinates are coarsened to ~1 km before storage: enough to spot impossible travel, no more. */
@@ -105,6 +102,7 @@ export class VerificationService {
     private readonly vault: KeyVault,
     private readonly ledger: EventLedger,
     private readonly chain: ChainGateway,
+    private readonly webhooks: WebhookService,
     private readonly policy: Partial<RiskPolicy>,
   ) {}
 
@@ -173,7 +171,7 @@ export class VerificationService {
       history,
       policy: this.policy,
     });
-    await this.recordScan(item.id, item, signature, assessment, current, context);
+    await this.recordScan(item.id, item, signature, assessment, current, context, item.lot_id);
 
     const code = { gtin: item.gtin, lot: item.lot, serial: item.serial, signature };
     if (!genuine) return this.result(assessment, code, now);
@@ -186,6 +184,7 @@ export class VerificationService {
         description: item.description,
         attributes: item.product_attributes,
         imageUrl: item.image_url,
+        links: item.product_links,
       },
       manufacturer: {
         id: item.org_id,
@@ -273,7 +272,8 @@ export class VerificationService {
       `SELECT i.id, i.serial, i.status, i.claimed_device_hash,
               b.id AS lot_id, b.lot, b.manufactured_on, b.expires_on, b.facility, b.origin_country, b.target_market,
               b.status AS lot_status, b.recall_reason, b.recalled_at, b.recall_tx_hash,
-              p.gtin, p.name AS product_name, p.category, p.description, p.attributes AS product_attributes, p.image_url,
+              p.gtin, p.name AS product_name, p.category, p.description, p.attributes AS product_attributes,
+              p.links AS product_links, p.image_url,
               o.id AS org_id, o.name AS org_name, o.country AS org_country, o.public_key
        FROM items i
        JOIN batches b ON b.id = i.batch_id
@@ -335,26 +335,62 @@ export class VerificationService {
     assessment: RiskAssessment,
     current: ScanSample,
     context: VerifyContext,
-  ) {
-    await this.db.query(
-      `INSERT INTO scans (item_id, gtin, lot, serial, verdict, reasons, signature_status, device_hash, country, lat, lng,
-                          user_agent, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, $12, $13)`,
-      [
-        itemId,
+    lotId: string | null = null,
+  ): Promise<void> {
+    const insert = async (db: Queryable) => {
+      const { rows } = await db.query<{ id: string }>(
+        `INSERT INTO scans (item_id, gtin, lot, serial, verdict, reasons, signature_status, device_hash, country, lat,
+                            lng, user_agent, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, $12, $13) RETURNING id`,
+        [
+          itemId,
+          code.gtin,
+          code.lot.slice(0, 64),
+          code.serial.slice(0, 64),
+          assessment.verdict,
+          JSON.stringify(assessment.reasons),
+          signature,
+          current.deviceHash,
+          current.country ?? null,
+          current.lat ?? null,
+          current.lng ?? null,
+          context.userAgent?.slice(0, 300) ?? null,
+          current.at,
+        ],
+      );
+      return rows[0]!.id;
+    };
+    if (!FLAGGED_VERDICTS.includes(assessment.verdict)) {
+      await insert(this.db);
+      return;
+    }
+    // A flagged scan and the webhook message announcing it are written together.
+    await this.db.transaction(async (tx) => {
+      const scanId = await insert(tx);
+      const { rows } = await tx.query<{ name: string }>('SELECT name FROM products WHERE gtin = $1', [
         code.gtin,
-        code.lot.slice(0, 64),
-        code.serial.slice(0, 64),
-        assessment.verdict,
-        JSON.stringify(assessment.reasons),
-        signature,
-        current.deviceHash,
-        current.country ?? null,
-        current.lat ?? null,
-        current.lng ?? null,
-        context.userAgent?.slice(0, 300) ?? null,
-        current.at,
-      ],
-    );
+      ]);
+      await this.webhooks.publish(
+        tx,
+        {
+          type: 'scan.flagged',
+          data: {
+            scanId,
+            verdict: assessment.verdict,
+            reasons: assessment.reasons,
+            signature,
+            gtin: code.gtin,
+            lot: code.lot.slice(0, 64),
+            serial: code.serial.slice(0, 64),
+            productName: rows[0]?.name ?? null,
+            lotId,
+            country: current.country ?? null,
+            scannedAt: current.at,
+          },
+          portalPath: '/app/alerts',
+        },
+        { gtin: code.gtin, itemId },
+      );
+    });
   }
 }

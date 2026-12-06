@@ -74,3 +74,42 @@ describe('EPCIS 2.0 export', () => {
     });
   });
 });
+
+describe('EPCIS aggregation (cases and pallets)', () => {
+  const sscc = '002000010000000010';
+  const [packing, unpacking, shipping] = (
+    toEpcisDocument(
+      [
+        { id: 'p1', payload: { ...base, type: 'packed', data: { sscc } }, hash: '0x03', signature: '0xs3' },
+        { id: 'p2', payload: { ...base, type: 'unpacked', data: { sscc } }, hash: '0x04', signature: '0xs4' },
+        {
+          id: 'p3',
+          payload: { ...base, type: 'shipped', recipient: { id: 'org-2', name: 'D' }, data: { sscc } },
+          hash: '0x05',
+          signature: '0xs5',
+        },
+      ],
+      '2026-12-05T10:00:00.000Z',
+    ).epcisBody as { eventList: Record<string, unknown>[] }
+  ).eventList;
+
+  it('exports packing and unpacking as AggregationEvents with the SSCC as parent', () => {
+    expect(packing).toMatchObject({
+      type: 'AggregationEvent',
+      parentID: 'https://id.gs1.org/00/002000010000000010',
+      childEPCs: [
+        'https://id.gs1.org/01/09506000134352/21/SN1',
+        'https://id.gs1.org/01/09506000134352/21/SN%2F2',
+      ],
+      action: 'ADD',
+      bizStep: 'packing',
+    });
+    expect(packing).not.toHaveProperty('epcList');
+    expect(unpacking).toMatchObject({ type: 'AggregationEvent', action: 'DELETE', bizStep: 'unpacking' });
+  });
+
+  it('keeps shipments of a case as ObjectEvents of its units, naming the SSCC', () => {
+    expect(shipping).toMatchObject({ type: 'ObjectEvent', 'authentrace:sscc': sscc });
+    expect(shipping!.epcList).toHaveLength(2);
+  });
+});

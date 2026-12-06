@@ -6,6 +6,36 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Two-factor sign-in** (TOTP authenticator apps) with one-time recovery codes; account lockout
+  after repeated failed sign-ins; sign-out that ends the session on the server at once (`POST
+/v1/auth/logout`); "sign out everywhere"; password changes that end other sessions.
+- **Team management** for administrators: add users with temporary passwords (replaced at first
+  sign-in), change roles, deactivate, reset passwords; an append-only security log.
+- **Consumer reports**: "Report a problem" on the verification page (English and Bangla) with a
+  reference number; a case list for brand owners with statuses and notes.
+- **GS1 Digital Link resolver**: per-product links (leaflets, instructions, certificates and more),
+  `linkType` redirects with language choice, RFC 9264 linksets and `/.well-known/gs1resolver`.
+- **Organisation API keys** with scopes, for ERP, WMS and label printer integrations.
+- **Webhooks** for flagged scans, consumer reports and recalls: Standard Webhooks signatures,
+  transactional outbox, retries over about three days, secret rotation, delivery log, SSRF guard.
+- **Cases and pallets**: pack units under an SSCC, print 4×6 in logistic labels with a GS1 Digital
+  Link QR code, ship, receive and unpack them as one; EPCIS `AggregationEvent`s for packing.
+- **FSMA 204 sortable spreadsheet** (CSV) of key data elements per critical tracking event, per
+  lot or for a date range.
+- Settings `RATE_LIMIT_REPORT`, `WEBHOOK_INTERVAL_SECONDS`, `WEBHOOK_TIMEOUT_SECONDS` and
+  `WEBHOOK_ALLOW_PRIVATE_NETWORKS`.
+
+### Changed
+
+- Units packed in a case can only be shipped, received or sold with the case, until it is unpacked.
+- Event `data` can no longer set `sscc`, which only the case workflow writes.
+- Session tokens carry an id (`jti`). Tokens issued by 1.0.0 have none and are refused: everyone
+  signs in again once after upgrading.
+- Database migrations `002` to `007` add account security, reports, product links, integrations,
+  aggregation and signed-out sessions; they apply automatically at start-up.
+
 ## [1.0.0] - 2026-12-05
 
 First release.

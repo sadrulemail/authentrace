@@ -1,9 +1,14 @@
-import { ITEM_STATUSES, VERDICTS, type EventType, type ItemStatus, type Verdict } from '@authentrace/core';
+import {
+  FLAGGED_VERDICTS,
+  ITEM_STATUSES,
+  VERDICTS,
+  type EventType,
+  type ItemStatus,
+  type Verdict,
+} from '@authentrace/core';
 import type { Queryable } from '../db/client.js';
 import type { Actor } from '../domain.js';
-import { iso, lotVisibility, scanVisibility } from './util.js';
-
-const FLAGGED: readonly Verdict[] = ['suspicious', 'counterfeit'];
+import { iso, lotVisibility, reportVisibility, scanVisibility } from './util.js';
 
 export interface AlertView {
   id: string;
@@ -28,7 +33,7 @@ export class InsightService {
   constructor(private readonly db: Queryable) {}
 
   async alerts(actor: Actor, query: { verdict?: Verdict | undefined; limit: number; offset: number }) {
-    const params: unknown[] = [actor.orgId, query.verdict ? [query.verdict] : FLAGGED];
+    const params: unknown[] = [actor.orgId, query.verdict ? [query.verdict] : FLAGGED_VERDICTS];
     const where = `s.verdict = ANY($2::text[]) AND ${scanVisibility(actor, '$1')}`;
     const { rows: totals } = await this.db.query<{ total: number }>(
       `SELECT count(*)::int AS total FROM scans s WHERE ${where}`,
@@ -88,7 +93,7 @@ export class InsightService {
     const lots = lotVisibility(actor, '$1');
     const scans = scanVisibility(actor, '$1');
 
-    const [catalogue, items, events, verdicts, daily, anchors, recent, alerts] = await Promise.all([
+    const [catalogue, items, events, verdicts, daily, anchors, recent, alerts, reports] = await Promise.all([
       this.db.query<{ products: number; lots: number; recalled_lots: number }>(
         `SELECT (SELECT count(*)::int FROM products p
                   WHERE ${actor.orgType === 'manufacturer' ? 'p.org_id = $1' : `EXISTS (SELECT 1 FROM batches b WHERE b.product_id = p.id AND ${lots})`}) AS products,
@@ -150,6 +155,12 @@ export class InsightService {
         params,
       ),
       this.alerts(actor, { limit: 5, offset: 0 }),
+      this.db.query<{ open: number; new: number }>(
+        `SELECT count(*) FILTER (WHERE r.status IN ('new', 'investigating'))::int AS open,
+                count(*) FILTER (WHERE r.status = 'new')::int AS new
+         FROM reports r WHERE ${reportVisibility(actor, '$1')}`,
+        params,
+      ),
     ]);
 
     const itemCounts = Object.fromEntries(ITEM_STATUSES.map((status) => [status, 0])) as Record<
@@ -199,6 +210,7 @@ export class InsightService {
         anchored: row.anchored,
       })),
       recentAlerts: alerts.alerts,
+      reports: { open: reports.rows[0]?.open ?? 0, new: reports.rows[0]?.new ?? 0 },
     };
   }
 }

@@ -11,6 +11,9 @@ import type { ItemStatus } from './events.js';
 export const VERDICTS = ['authentic', 'caution', 'suspicious', 'recalled', 'counterfeit'] as const;
 export type Verdict = (typeof VERDICTS)[number];
 
+/** Verdicts that raise a counterfeit alert for the brand owner. */
+export const FLAGGED_VERDICTS: readonly Verdict[] = ['suspicious', 'counterfeit'];
+
 const VERDICT_RANK: Record<Verdict, number> = {
   authentic: 0,
   caution: 1,

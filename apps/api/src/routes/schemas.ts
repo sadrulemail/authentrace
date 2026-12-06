@@ -3,6 +3,7 @@ import {
   ITEM_STATUSES,
   LOT_SERIAL_PATTERN,
   PRODUCT_CATEGORIES,
+  PRODUCT_LINK_TYPES,
   VERDICTS,
 } from '@authentrace/core';
 import { z } from 'zod';
@@ -36,6 +37,22 @@ export const pagination = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(50),
   offset: z.coerce.number().int().min(0).default(0),
 });
+
+/** An absolute http(s) URL: anything that ends up in a link or an image must not be `javascript:` or `data:`. */
+export const webUrl = z.url({ protocol: /^https?$/, error: 'an http(s) URL' }).max(500);
+
+/** A GS1 Digital Link resolver record for a product. */
+export const productLink = z.object({
+  type: z.enum(PRODUCT_LINK_TYPES),
+  href: webUrl,
+  title: z.string().trim().min(1).max(120),
+  lang: z
+    .string()
+    .regex(/^[a-z]{2}$/, 'an ISO 639-1 language code, e.g. en')
+    .optional(),
+});
+
+export const productLinks = z.array(productLink).max(30);
 
 export const productCategory = z.enum(PRODUCT_CATEGORIES);
 export const itemStatus = z.enum(ITEM_STATUSES);

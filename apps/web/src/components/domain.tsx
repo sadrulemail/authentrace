@@ -1,13 +1,26 @@
-import type { EventType, ItemStatus, OrgType, ProductCategory, Verdict } from '@authentrace/core';
+import type {
+  EventType,
+  ItemStatus,
+  OrgType,
+  ProductCategory,
+  ReportCategory,
+  ReportStatus,
+  Verdict,
+} from '@authentrace/core';
 import {
   Apple,
   Ban,
   Boxes,
   Building2,
+  CalendarX,
   ClipboardCheck,
+  HeartPulse,
+  MessageCircleQuestion,
+  PackageOpen,
   Factory,
   Package,
   PackageCheck,
+  PackagePlus,
   PackageX,
   Pill,
   Shirt,
@@ -22,6 +35,7 @@ import {
   Warehouse,
   type LucideIcon,
 } from 'lucide-react';
+import type { UserRole } from '../lib/types';
 import { Badge, type Tone } from './ui';
 
 /** Visual language for the platform's domain values, shared by the public pages and the portal. */
@@ -53,6 +67,8 @@ export const EVENT_ICON: Record<EventType, LucideIcon> = {
   sold: ShoppingBag,
   decommissioned: PackageX,
   recalled: Siren,
+  packed: PackagePlus,
+  unpacked: PackageOpen,
 };
 
 export const CATEGORY_STYLE: Record<ProductCategory, { icon: LucideIcon; label: string }> = {
@@ -69,6 +85,28 @@ export const ORG_STYLE: Record<OrgType, { icon: LucideIcon; label: string }> = {
   logistics: { icon: Truck, label: 'Logistics' },
   retailer: { icon: Store, label: 'Retailer' },
   regulator: { icon: Building2, label: 'Regulator' },
+};
+
+export const ROLE_LABEL: Record<UserRole, string> = {
+  admin: 'Administrator',
+  operator: 'Operator',
+  viewer: 'Viewer (read-only)',
+};
+
+export const REPORT_CATEGORY_STYLE: Record<ReportCategory, { icon: LucideIcon; label: string }> = {
+  suspected_counterfeit: { icon: ShieldX, label: 'Suspected counterfeit' },
+  damaged_packaging: { icon: PackageOpen, label: 'Damaged packaging' },
+  quality_defect: { icon: TriangleAlert, label: 'Quality defect' },
+  adverse_reaction: { icon: HeartPulse, label: 'Adverse reaction' },
+  expired: { icon: CalendarX, label: 'Sold after expiry' },
+  other: { icon: MessageCircleQuestion, label: 'Other' },
+};
+
+export const REPORT_STATUS_STYLE: Record<ReportStatus, { tone: Tone; label: string }> = {
+  new: { tone: 'sky', label: 'New' },
+  investigating: { tone: 'amber', label: 'Investigating' },
+  resolved: { tone: 'emerald', label: 'Resolved' },
+  dismissed: { tone: 'slate', label: 'Dismissed' },
 };
 
 export const ITEM_STATUS_STYLE: Record<ItemStatus, { tone: Tone; label: string }> = {

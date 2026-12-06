@@ -43,6 +43,7 @@ if (config.seedDemoData && (await isDatabaseEmpty(db))) {
 }
 
 services.anchors.start();
+services.webhooks.start();
 await app.listen({ host: config.host, port: config.port });
 app.log.info(`API docs at ${config.publicApiUrl}/docs`);
 
@@ -52,6 +53,7 @@ async function shutdown(signal: string) {
   closing = true;
   app.log.info({ signal }, 'Shutting down');
   await services.anchors.stop();
+  await services.webhooks.stop();
   await app.close();
   await db.close();
   process.exit(0);

@@ -18,6 +18,8 @@ export const TEST_ENV: Record<string, string> = {
   ANCHOR_INTERVAL_SECONDS: '0',
   RATE_LIMIT_VERIFY: '1000',
   RATE_LIMIT_LOGIN: '1000',
+  RATE_LIMIT_REPORT: '1000',
+  WEBHOOK_INTERVAL_SECONDS: '0',
 };
 
 export const silentLog = { info: () => {}, warn: () => {}, error: () => {} };
@@ -77,7 +79,7 @@ export async function createTestApp(options: { chain?: ChainGateway; env?: Recor
   await app.ready();
 
   async function request<T = any>(
-    method: 'GET' | 'POST',
+    method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
     url: string,
     options: { token?: string; body?: unknown; headers?: Record<string, string> } = {},
   ): Promise<Response<T>> {

@@ -1,7 +1,8 @@
-import { lazy, Suspense, type ComponentType, type LazyExoticComponent } from 'react';
-import { createBrowserRouter } from 'react-router';
+import { lazy, Suspense, type ComponentType, type LazyExoticComponent, type ReactNode } from 'react';
+import { createBrowserRouter, Navigate, useParams } from 'react-router';
 import { Spinner } from './components/ui';
 import { RequireAuth } from './lib/auth';
+import { PasswordGate } from './pages/ForcedPasswordChange';
 import Home from './pages/public/Home';
 import PublicLayout from './pages/public/PublicLayout';
 import NotFound from './pages/NotFound';
@@ -17,8 +18,24 @@ const LotNew = lazy(() => import('./pages/portal/LotNew'));
 const LotDetail = lazy(() => import('./pages/portal/LotDetail'));
 const Labels = lazy(() => import('./pages/portal/Labels'));
 const Alerts = lazy(() => import('./pages/portal/Alerts'));
+const Reports = lazy(() => import('./pages/portal/Reports'));
 const Anchors = lazy(() => import('./pages/portal/Anchors'));
 const Partners = lazy(() => import('./pages/portal/Partners'));
+const Team = lazy(() => import('./pages/portal/Team'));
+const Integrations = lazy(() => import('./pages/portal/Integrations'));
+const Containers = lazy(() => import('./pages/portal/Containers'));
+const ContainerDetail = lazy(() => import('./pages/portal/ContainerDetail'));
+const ContainerLabel = lazy(() => import('./pages/portal/ContainerLabel'));
+const Account = lazy(() => import('./pages/portal/Account'));
+
+/** Signed in, with a password of their own. */
+function portal(children: ReactNode) {
+  return (
+    <RequireAuth>
+      <PasswordGate>{children}</PasswordGate>
+    </RequireAuth>
+  );
+}
 
 function page(Component: LazyExoticComponent<ComponentType>) {
   return (
@@ -26,6 +43,12 @@ function page(Component: LazyExoticComponent<ComponentType>) {
       <Component />
     </Suspense>
   );
+}
+
+/** A scanned SSCC label (GS1 Digital Link /00/{sscc}) opens the case in the portal. */
+function ScannedSscc() {
+  const { sscc = '' } = useParams();
+  return <Navigate replace to={`/app/containers?sscc=${encodeURIComponent(sscc)}`} />;
 }
 
 export const router = createBrowserRouter([
@@ -40,19 +63,28 @@ export const router = createBrowserRouter([
   { path: 'login', element: page(Login) },
   {
     path: 'app',
-    element: <RequireAuth>{page(PortalLayout)}</RequireAuth>,
+    element: portal(page(PortalLayout)),
     children: [
       { index: true, element: page(Dashboard) },
       { path: 'products', element: page(Products) },
       { path: 'lots', element: page(Lots) },
       { path: 'lots/new', element: page(LotNew) },
       { path: 'lots/:id', element: page(LotDetail) },
+      { path: 'containers', element: page(Containers) },
+      { path: 'containers/:id', element: page(ContainerDetail) },
       { path: 'alerts', element: page(Alerts) },
+      { path: 'reports', element: page(Reports) },
       { path: 'anchors', element: page(Anchors) },
       { path: 'partners', element: page(Partners) },
+      { path: 'team', element: page(Team) },
+      { path: 'integrations', element: page(Integrations) },
+      { path: 'account', element: page(Account) },
     ],
   },
   // Full-page and print-friendly, outside the portal chrome.
-  { path: 'app/lots/:id/labels', element: <RequireAuth>{page(Labels)}</RequireAuth> },
+  { path: 'app/lots/:id/labels', element: portal(page(Labels)) },
+  { path: 'app/containers/:id/label', element: portal(page(ContainerLabel)) },
+  // The GS1 Digital Link path printed on case and pallet labels.
+  { path: '00/:sscc', element: <ScannedSscc /> },
   { path: '*', element: <NotFound /> },
 ]);

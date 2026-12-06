@@ -161,11 +161,65 @@ organisations currently holding the units, and for regulators.
 Within an organisation, users are `admin`, `operator` or `viewer` (read-only). A partner sees a lot
 once it has handled, held or been sent units of it. Lot attributes are never public.
 
+### Sessions and accounts
+
+Session tokens are short-lived JWTs that carry a session version and their own id (`jti`). Every
+request also reads the account, so deactivating a user, a password change, a reset or "sign out
+everywhere" (each of which raises the version) ends existing sessions at once, and a role change
+applies to the next request. Signing out lists the token's id in `revoked_tokens` until the token
+would have expired, so a copied token stops working when its owner signs out.
+Two-factor sign-in uses TOTP (RFC 6238) with a one-time recovery-code set; a used time step cannot
+be replayed. Repeated failed sign-ins lock the account for a while, and security-relevant actions
+are written to an append-only `audit_log`.
+
+### API keys
+
+Organisation API keys (`atk_…`) are stored as a keyed hash (HMAC under a key derived from the
+platform master key). Routes opt in to API keys by declaring the scope they need
+(`config.apiKeyScope`); every other route refuses them, so keys can never reach account, team or
+integration settings. A key acts with its creator's rights, capped at operator (viewer for
+read-only keys), and stops working when its creator is deactivated.
+
+## Webhooks
+
+```mermaid
+flowchart LR
+  A["Change<br/>(recall, flagged scan, report)"] -->|same transaction| O[("webhook_deliveries<br/>outbox")]
+  O --> D["Dispatcher<br/>lease + SKIP LOCKED"] -->|signed POST| E["Partner endpoint"]
+  D -->|2xx| OK["delivered"]
+  D -->|error, timeout| R["retry later<br/>(9 retries, about 3 days)"]
+```
+
+- **Transactional outbox**: the message row is written in the same database transaction as the
+  change it reports, so a rolled-back change sends nothing and a committed one is never lost. The
+  body is stored once, so retries send (and sign) the same bytes.
+- **Dispatcher**: claims due rows with `FOR UPDATE SKIP LOCKED` and a 2-minute lease, so several API
+  instances can run it side by side; an instance that dies mid-send releases its rows when the
+  lease runs out.
+- **Signatures** follow Standard Webhooks (`webhook-id`, `webhook-timestamp`, `webhook-signature`,
+  HMAC-SHA256). Secrets are encrypted at rest; after a rotation the old secret signs alongside the
+  new one for a day.
+- **Audience**: each organisation is sent only what it may see in the portal.
+- **SSRF guard**: URLs must be `https` without credentials, and may not name `localhost` or a
+  private IP. At send time the connection is made through a DNS lookup that refuses non-public
+  addresses (loopback, private, CGNAT, link-local, multicast, reserved, NAT64, 6to4 and Teredo,
+  and IPv4-mapped IPv6 forms), which also defeats DNS rebinding. Redirects are not followed.
+
+## Cases and pallets
+
+A case or pallet (`containers`) has an SSCC built from its packer's GS1 Company Prefix and a
+per-organisation counter. Units point to the case they are in (`items.container_id`). Packing,
+shipping, receiving and unpacking a case append one signed event per lot inside, each carrying the
+SSCC in `data.sscc`; the per-lot hash chains are unchanged and EPCIS exports turn packing into
+`AggregationEvent`s. Workflows lock the lots (in id order) before the case, the same order as a
+single-lot decommission, so concurrent operations cannot deadlock.
+
 ## Data model
 
 ```mermaid
 erDiagram
   organizations ||--o{ users : employs
+  users ||--o{ revoked_tokens : "signs out"
   organizations ||--o{ products : makes
   products ||--o{ batches : "produced in"
   batches ||--o{ items : contains
@@ -174,6 +228,13 @@ erDiagram
   items ||--o{ event_items : "appears in"
   anchors ||--o{ events : "Merkle root of"
   items ||--o{ scans : "scanned as"
+  containers ||--o{ items : packs
+  organizations ||--o{ containers : "packed by"
+  items ||--o{ reports : "reported in"
+  reports ||--o{ report_updates : "case file"
+  organizations ||--o{ api_keys : issues
+  organizations ||--o{ webhooks : subscribes
+  webhooks ||--o{ webhook_deliveries : sends
 ```
 
 `batches` is the database name for lots. `settings` holds platform state such as the registry
@@ -186,9 +247,12 @@ versioned migrations at start-up.
 | ----------------------------------- | ------------------------------------------------------------------------------------ |
 | GS1 Digital Link, Sunrise 2027      | QR codes are Digital Link URIs carrying GTIN, lot and serial                         |
 | GS1 EPCIS 2.0 / CBV 2.0             | Event model follows CBV business steps; `GET /v1/lots/:id/epcis` exports JSON-LD     |
+| GS1 Digital Link resolver           | `linkType` redirects, RFC 9264 linksets, `/.well-known/gs1resolver`                  |
+| GS1 SSCC (AI 00)                    | Cases and pallets with SSCCs, Digital Link labels, EPCIS aggregation events          |
+| Standard Webhooks                   | Signed webhook messages with ids and timestamps, secret rotation                     |
 | EU ESPR Digital Product Passport    | Category templates, e.g. textiles: fibre composition, recycled content, care, repair |
 | US DSCSA, EU FMD, DGDA (Bangladesh) | Serialised units, verification at the point of sale, recall propagation              |
-| US FSMA 204                         | Key tracking events with lot codes, locations and temperatures                       |
+| US FSMA 204                         | CTEs with key data elements; sortable spreadsheet export (`/v1/exports/fsma204`)     |
 
 AuthenTrace provides the data and evidence these frameworks ask for. Compliance itself depends on
 how an operator deploys and runs it.

@@ -60,11 +60,15 @@ function normalizePin(pin: string): string {
  * - encryption of organisations' Ed25519 signing keys at rest (AES-256-GCM)
  * - the one-time scratch-off PIN of every unit (HMAC, so PINs never need to be stored)
  * - salted hashes of consumers' anonymous device ids (HMAC, so raw ids are never stored)
+ * - short-lived signed tokens, such as the challenge between password and second factor
+ * - hashes of two-factor recovery codes and API keys (HMAC: both are long random values)
  */
 export class KeyVault {
   private readonly encryptionKey: Buffer;
   private readonly pinKey: Buffer;
   private readonly deviceKey: Buffer;
+  private readonly tokenKey: Buffer;
+  private readonly secretHashKey: Buffer;
 
   constructor(masterKey: Buffer) {
     if (masterKey.length !== 32) throw new Error('The master key must be 32 bytes');
@@ -72,6 +76,40 @@ export class KeyVault {
     this.encryptionKey = derive('authentrace/secret-keys/v1');
     this.pinKey = derive('authentrace/pin/v1');
     this.deviceKey = derive('authentrace/device/v1');
+    this.tokenKey = derive('authentrace/tokens/v1');
+    this.secretHashKey = derive('authentrace/secret-hash/v1');
+  }
+
+  /**
+   * A compact signed token `<claims>.<mac>` (base64url) for one `purpose`, valid for `ttlSeconds`.
+   * The purpose is part of the MAC, so a token issued for one use is worthless for another.
+   */
+  signToken(purpose: string, claims: Record<string, string | number>, ttlSeconds: number): string {
+    const body = Buffer.from(
+      JSON.stringify({ ...claims, exp: Math.floor(Date.now() / 1000) + ttlSeconds }),
+    ).toString('base64url');
+    const mac = createHmac('sha256', this.tokenKey).update(`${purpose}.${body}`).digest('base64url');
+    return `${body}.${mac}`;
+  }
+
+  /** The claims of a valid, unexpired token for `purpose`, or null. */
+  verifyToken(purpose: string, token: string): Record<string, unknown> | null {
+    const [body, mac, extra] = token.split('.');
+    if (!body || !mac || extra !== undefined) return null;
+    const expected = createHmac('sha256', this.tokenKey).update(`${purpose}.${body}`).digest();
+    const actual = Buffer.from(mac, 'base64url');
+    if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return null;
+    try {
+      const claims = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as Record<string, unknown>;
+      return typeof claims.exp === 'number' && claims.exp * 1000 > Date.now() ? claims : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Keyed hash of a high-entropy secret (recovery code, API key) for storage and lookup. */
+  secretHash(scope: string, secret: string): string {
+    return createHmac('sha256', this.secretHashKey).update(`${scope}|${secret}`).digest('hex');
   }
 
   /** AES-256-GCM envelope: `v1.<iv>.<tag>.<ciphertext>`, base64url parts. */

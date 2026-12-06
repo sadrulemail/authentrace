@@ -1,4 +1,4 @@
-import type { ProductCategory } from '@authentrace/core';
+import type { ProductCategory, ProductLink } from '@authentrace/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   CircleCheck,
@@ -15,6 +15,7 @@ import {
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { useParams, useSearchParams } from 'react-router';
 import { CATEGORY_STYLE, VERDICT_STYLE } from '../../components/domain';
+import { ReportProblem } from '../../components/ReportProblem';
 import { Timeline } from '../../components/Timeline';
 import { Button, ButtonLink, Card, cx, Detail, Input, Mono, Spinner } from '../../components/ui';
 import { api } from '../../lib/api';
@@ -156,6 +157,10 @@ export default function Verify() {
 
           {result.product && <Passport category={result.product.category} attributes={attributes} />}
 
+          {result.product && result.manufacturer && result.product.links.length > 0 && (
+            <ManufacturerLinks links={result.product.links} manufacturer={result.manufacturer.name} />
+          )}
+
           {result.journey.length > 0 && (
             <Card title={t('verify.journey')}>
               <Timeline events={result.journey} tempRange={tempRange} localized />
@@ -229,6 +234,8 @@ export default function Verify() {
               )}
             </div>
           )}
+
+          <ReportProblem result={result} />
 
           <ButtonLink to="/" variant="secondary" icon={ScanLine} className="w-full">
             {t('verify.another')}
@@ -364,6 +371,48 @@ function Passport({ category, attributes }: { category: ProductCategory; attribu
           </div>
         )}
       </div>
+    </Card>
+  );
+}
+
+/**
+ * The manufacturer's GS1 Digital Link records. Where a link exists in the reader's language,
+ * other-language versions of the same kind of link are left out.
+ */
+function ManufacturerLinks({ links, manufacturer }: { links: ProductLink[]; manufacturer: string }) {
+  const { t, lang, linkType } = useI18n();
+  const inMyLanguage = new Set(links.filter((link) => link.lang === lang).map((link) => link.type));
+  const shown = links.filter((link) => !link.lang || link.lang === lang || !inMyLanguage.has(link.type));
+  return (
+    <Card title={t('verify.links')}>
+      <p className="text-sm text-slate-600">{t('verify.linksIntro', { name: manufacturer })}</p>
+      <ul className="mt-3 divide-y divide-slate-100">
+        {shown.map((link) => (
+          <li key={`${link.type}:${link.href}`}>
+            <a
+              href={link.href}
+              target="_blank"
+              rel="noopener noreferrer nofollow"
+              hrefLang={link.lang}
+              className="group flex items-center gap-3 py-2.5"
+            >
+              <span className="min-w-0 flex-1">
+                <span
+                  className="block text-sm font-medium text-teal-800 group-hover:underline"
+                  lang={link.lang}
+                >
+                  {link.title}
+                </span>
+                <span className="block text-xs text-slate-500">
+                  {linkType(link.type)} · {new URL(link.href).hostname}
+                  {link.lang && link.lang !== lang && ` · ${link.lang.toUpperCase()}`}
+                </span>
+              </span>
+              <ExternalLink className="size-4 shrink-0 text-slate-400" aria-hidden />
+            </a>
+          </li>
+        ))}
+      </ul>
     </Card>
   );
 }

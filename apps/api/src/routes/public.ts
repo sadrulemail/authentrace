@@ -76,6 +76,7 @@ export const publicRoutes =
     app.get(
       '/v1/stats',
       {
+        config: { apiKeyScope: 'read' },
         onRequest: [app.authenticate],
         schema: { tags: ['Insights'], summary: 'Dashboard figures for your organisation', ...secured },
       },
@@ -85,6 +86,7 @@ export const publicRoutes =
     app.get(
       '/v1/alerts',
       {
+        config: { apiKeyScope: 'read' },
         onRequest: [app.authenticate],
         schema: {
           tags: ['Insights'],
@@ -99,6 +101,7 @@ export const publicRoutes =
     app.get(
       '/v1/anchors',
       {
+        config: { apiKeyScope: 'read' },
         onRequest: [app.authenticate],
         schema: {
           tags: ['Anchors'],

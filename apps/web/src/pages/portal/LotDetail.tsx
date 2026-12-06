@@ -12,6 +12,7 @@ import {
   CircleMinus,
   CircleX,
   FileJson,
+  FileSpreadsheet,
   Printer,
   ShieldCheck,
   Siren,
@@ -110,6 +111,16 @@ export default function LotDetail() {
             >
               EPCIS 2.0
             </Button>
+            {data.product.category === 'food' && (
+              <Button
+                variant="secondary"
+                icon={FileSpreadsheet}
+                onClick={() => void download(`/v1/exports/fsma204?lotId=${id}`, `${data.lot}-fsma204.csv`)}
+                title="FDA Food Traceability Rule (FSMA 204) sortable spreadsheet"
+              >
+                FSMA 204
+              </Button>
+            )}
             {data.permissions.recall && data.status === 'active' && canWrite && (
               <Button variant="danger" icon={Siren} onClick={() => setRecallOpen(true)}>
                 Recall lot

@@ -17,8 +17,14 @@ import type { Database } from './db/client.js';
 import { AppError } from './lib/errors.js';
 import { authPlugin } from './plugins/auth.js';
 import { authRoutes } from './routes/auth.js';
+import { containerRoutes } from './routes/containers.js';
+import { exportRoutes } from './routes/exports.js';
+import { integrationRoutes } from './routes/integrations.js';
 import { lotRoutes } from './routes/lots.js';
 import { publicRoutes } from './routes/public.js';
+import { reportRoutes } from './routes/reports.js';
+import { resolverRoutes } from './routes/resolver.js';
+import { teamRoutes } from './routes/team.js';
 import { createServices } from './services/index.js';
 
 export interface BuildAppOptions {
@@ -46,7 +52,7 @@ export async function buildApp({ config, db, chain, logger = false }: BuildAppOp
   });
   await app.register(cors, {
     origin: config.corsOrigins,
-    methods: ['GET', 'POST', 'OPTIONS'],
+    methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization'],
   });
   await app.register(rateLimit, { global: false });
@@ -61,22 +67,47 @@ export async function buildApp({ config, db, chain, logger = false }: BuildAppOp
       },
       servers: [{ url: config.publicApiUrl }],
       components: {
-        securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } },
+        securitySchemes: {
+          bearerAuth: {
+            type: 'http',
+            scheme: 'bearer',
+            bearerFormat: 'JWT or API key',
+            description:
+              'A session token from POST /v1/auth/login, or an organisation API key (atk_…) for the endpoints ' +
+              'that accept one: each lists the scope it needs.',
+          },
+        },
       },
       tags: [
         { name: 'Public', description: 'No authentication: verification and independent audit' },
-        { name: 'Auth', description: 'Sign-in' },
+        { name: 'Auth', description: 'Sign-in, two-factor authentication and your own account' },
+        { name: 'Team', description: "Your organisation's users and security log" },
+        {
+          name: 'Integrations',
+          description: 'API keys and webhooks (Standard Webhooks signatures) for your own systems',
+        },
         { name: 'Organizations', description: 'Supply chain partners' },
         { name: 'Products', description: 'Product catalogue (GTIN)' },
         { name: 'Lots', description: 'Production lots, serialised units, custody events, recalls' },
+        {
+          name: 'Cases and pallets',
+          description: 'Logistic units with an SSCC: pack, ship, receive and unpack units together',
+        },
         { name: 'Insights', description: 'Dashboard and counterfeit alerts' },
+        { name: 'Reports', description: 'Problems consumers report from the verification page' },
+        { name: 'Resolver', description: 'GS1 Digital Link resolver: linksets and link-type redirects' },
         { name: 'Anchors', description: 'Blockchain anchoring' },
       ],
     },
     transform: jsonSchemaTransform,
   });
   await app.register(swaggerUi, { routePrefix: '/docs' });
-  await app.register(authPlugin, { secret: config.auth.jwtSecret, ttl: config.auth.jwtTtl });
+  await app.register(authPlugin, {
+    secret: config.auth.jwtSecret,
+    ttl: config.auth.jwtTtl,
+    sessions: services.users,
+    apiKeys: services.apiKeys,
+  });
 
   app.setErrorHandler((error: FastifyError, request, reply) => {
     if (error instanceof AppError) {
@@ -121,9 +152,24 @@ export async function buildApp({ config, db, chain, logger = false }: BuildAppOp
       .send({ error: { code: 'NOT_FOUND', message: `No route for ${request.method} ${request.url}` } }),
   );
 
+  // Every route that accepts API keys documents the scope it needs.
+  app.addHook('onRoute', (route) => {
+    const scope = route.config?.apiKeyScope;
+    if (!scope || !route.schema) return;
+    const note = `API keys need the \`${scope}\` scope.`;
+    const schema = route.schema as { description?: string };
+    schema.description = schema.description ? `${schema.description}\n\n${note}` : note;
+  });
+
   await app.register(authRoutes(services));
+  await app.register(teamRoutes(services));
+  await app.register(integrationRoutes(services));
   await app.register(lotRoutes(services));
+  await app.register(containerRoutes(services));
+  await app.register(exportRoutes(services));
   await app.register(publicRoutes(services));
+  await app.register(reportRoutes(services));
+  await app.register(resolverRoutes(services));
 
   return { app, services };
 }

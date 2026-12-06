@@ -1,8 +1,8 @@
-import { normalizeGtin, type ProductCategory } from '@authentrace/core';
+import { normalizeGtin, type ProductCategory, type ProductLink } from '@authentrace/core';
 import { isUniqueViolation, type Queryable } from '../db/client.js';
 import type { Actor } from '../domain.js';
 import { conflict, forbidden, notFound, unprocessable } from '../lib/errors.js';
-import { assertCanWrite, iso } from './util.js';
+import { assertCanWrite, iso, isoOrNull } from './util.js';
 
 export type Attributes = Record<string, string | number | boolean>;
 
@@ -14,9 +14,12 @@ export interface ProductView {
   description: string;
   attributes: Attributes;
   imageUrl: string | null;
+  /** GS1 Digital Link resolver records published at /01/{gtin}. */
+  links: ProductLink[];
   manufacturer: { id: string; name: string; country: string };
   lotCount: number;
   createdAt: string;
+  updatedAt: string | null;
 }
 
 export interface CreateProductInput {
@@ -26,7 +29,16 @@ export interface CreateProductInput {
   description?: string | undefined;
   attributes?: Attributes | undefined;
   imageUrl?: string | null | undefined;
+  links?: ProductLink[] | undefined;
 }
+
+export type UpdateProductInput = Partial<{
+  name: string;
+  description: string;
+  attributes: Attributes;
+  imageUrl: string | null;
+  links: ProductLink[];
+}>;
 
 interface ProductRow {
   id: string;
@@ -36,15 +48,18 @@ interface ProductRow {
   description: string;
   attributes: Attributes;
   image_url: string | null;
+  links: ProductLink[];
   org_id: string;
   org_name: string;
   org_country: string;
   lot_count: number;
   created_at: Date;
+  updated_at: Date | null;
 }
 
 const SELECT = `
-  SELECT p.id, p.gtin, p.name, p.category, p.description, p.attributes, p.image_url, p.created_at,
+  SELECT p.id, p.gtin, p.name, p.category, p.description, p.attributes, p.image_url, p.links, p.created_at,
+         p.updated_at,
          o.id AS org_id, o.name AS org_name, o.country AS org_country,
          (SELECT count(*)::int FROM batches b WHERE b.product_id = p.id) AS lot_count
   FROM products p JOIN organizations o ON o.id = p.org_id`;
@@ -58,9 +73,11 @@ function toView(row: ProductRow): ProductView {
     description: row.description,
     attributes: row.attributes,
     imageUrl: row.image_url,
+    links: row.links,
     manufacturer: { id: row.org_id, name: row.org_name, country: row.org_country },
     lotCount: row.lot_count,
     createdAt: iso(row.created_at),
+    updatedAt: isoOrNull(row.updated_at),
   };
 }
 
@@ -89,8 +106,8 @@ export class ProductService {
 
     try {
       const { rows } = await this.db.query<{ id: string }>(
-        `INSERT INTO products (org_id, gtin, name, category, description, attributes, image_url)
-         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7) RETURNING id`,
+        `INSERT INTO products (org_id, gtin, name, category, description, attributes, image_url, links)
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8::jsonb) RETURNING id`,
         [
           actor.orgId,
           gtin,
@@ -99,6 +116,7 @@ export class ProductService {
           input.description?.trim() ?? '',
           JSON.stringify(input.attributes ?? {}),
           input.imageUrl ?? null,
+          JSON.stringify(input.links ?? []),
         ],
       );
       return this.get(actor, rows[0]!.id);
@@ -106,6 +124,33 @@ export class ProductService {
       if (isUniqueViolation(error)) throw conflict(`A product with GTIN ${gtin} is already registered.`);
       throw error;
     }
+  }
+
+  /**
+   * Edits what consumers and partners read about a product. The GTIN and category stay fixed:
+   * they are part of every signed code and record already issued.
+   */
+  async update(actor: Actor, id: string, patch: UpdateProductInput): Promise<ProductView> {
+    const current = await this.get(actor, id);
+    if (current.manufacturer.id !== actor.orgId) throw forbidden('Only the manufacturer can edit a product.');
+    assertCanWrite(actor);
+    await this.db.query(
+      `UPDATE products SET name = COALESCE($2, name), description = COALESCE($3, description),
+                           attributes = COALESCE($4::jsonb, attributes),
+                           image_url = CASE WHEN $5::boolean THEN $6 ELSE image_url END,
+                           links = COALESCE($7::jsonb, links), updated_at = now()
+       WHERE id = $1`,
+      [
+        id,
+        patch.name?.trim() ?? null,
+        patch.description?.trim() ?? null,
+        patch.attributes === undefined ? null : JSON.stringify(patch.attributes),
+        patch.imageUrl !== undefined,
+        patch.imageUrl ?? null,
+        patch.links === undefined ? null : JSON.stringify(patch.links),
+      ],
+    );
+    return this.get(actor, id);
   }
 
   /** Manufacturers see their own catalogue; every other partner sees all products. */

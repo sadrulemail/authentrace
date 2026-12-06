@@ -50,6 +50,11 @@ const EnvSchema = z
     MAX_LOT_QUANTITY: z.coerce.number().int().min(1).max(100_000).default(5000),
     RATE_LIMIT_VERIFY: z.coerce.number().int().min(1).default(30),
     RATE_LIMIT_LOGIN: z.coerce.number().int().min(1).default(10),
+    RATE_LIMIT_REPORT: z.coerce.number().int().min(1).default(5),
+
+    WEBHOOK_INTERVAL_SECONDS: z.coerce.number().int().min(0).default(5),
+    WEBHOOK_TIMEOUT_SECONDS: z.coerce.number().int().min(1).max(30).default(15),
+    WEBHOOK_ALLOW_PRIVATE_NETWORKS: flag.default(false),
 
     SEED_DEMO_DATA: flag.default(false),
   })
@@ -117,7 +122,8 @@ export interface Config {
   risk: { maxDistinctDevices: number; impossibleTravelKmh: number };
   maxLotQuantity: number;
   /** Requests per minute per client IP. */
-  rateLimit: { verify: number; login: number };
+  rateLimit: { verify: number; login: number; report: number };
+  webhooks: { intervalSeconds: number; timeoutSeconds: number; allowPrivateNetworks: boolean };
   seedDemoData: boolean;
 }
 
@@ -158,7 +164,12 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): Config {
     anchor: { intervalSeconds: env.ANCHOR_INTERVAL_SECONDS, maxEvents: env.ANCHOR_MAX_EVENTS },
     risk: { maxDistinctDevices: env.RISK_MAX_DEVICES, impossibleTravelKmh: env.RISK_IMPOSSIBLE_TRAVEL_KMH },
     maxLotQuantity: env.MAX_LOT_QUANTITY,
-    rateLimit: { verify: env.RATE_LIMIT_VERIFY, login: env.RATE_LIMIT_LOGIN },
+    rateLimit: { verify: env.RATE_LIMIT_VERIFY, login: env.RATE_LIMIT_LOGIN, report: env.RATE_LIMIT_REPORT },
+    webhooks: {
+      intervalSeconds: env.WEBHOOK_INTERVAL_SECONDS,
+      timeoutSeconds: env.WEBHOOK_TIMEOUT_SECONDS,
+      allowPrivateNetworks: env.WEBHOOK_ALLOW_PRIVATE_NETWORKS,
+    },
     seedDemoData: env.SEED_DEMO_DATA,
   };
 }

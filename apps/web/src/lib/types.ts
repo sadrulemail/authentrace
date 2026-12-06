@@ -1,4 +1,7 @@
 import type {
+  ApiKeyScope,
+  ContainerKind,
+  ContainerStatus,
   EventLocation,
   EventPayload,
   EventType,
@@ -6,8 +9,13 @@ import type {
   ItemStatus,
   OrgType,
   ProductCategory,
+  ProductLink,
   ReasonCode,
+  ReportCategory,
+  ReportStatus,
   Verdict,
+  WebhookDeliveryStatus,
+  WebhookEvent,
 } from '@authentrace/core';
 
 /** Response shapes of the AuthenTrace API (see the OpenAPI document at /docs). */
@@ -33,7 +41,48 @@ export interface User {
   name: string;
   role: UserRole;
   lastLoginAt: string | null;
+  mfaEnabled: boolean;
+  mustChangePassword: boolean;
   organization: Organization;
+}
+
+/** A signed-in session as the API issues it. */
+export interface SessionResponse {
+  mfaRequired: false;
+  token: string;
+  user: User;
+}
+
+export type LoginResponse = SessionResponse | { mfaRequired: true; challenge: string };
+
+export interface MfaSetup {
+  secret: string;
+  otpauthUri: string;
+  qrSvg: string;
+}
+
+/** A teammate, as administrators see them. */
+export interface Member {
+  id: string;
+  email: string;
+  name: string;
+  role: UserRole;
+  active: boolean;
+  locked: boolean;
+  mfaEnabled: boolean;
+  mustChangePassword: boolean;
+  lastLoginAt: string | null;
+  createdAt: string;
+}
+
+export interface AuditEntry {
+  id: number;
+  action: string;
+  at: string;
+  ip: string | null;
+  details: Record<string, string | number | boolean | null>;
+  user: { id: string; name: string; email: string } | null;
+  target: { id: string; name: string; email: string } | null;
 }
 
 export interface ChainInfo {
@@ -84,9 +133,12 @@ export interface Product {
   description: string;
   attributes: Attributes;
   imageUrl: string | null;
+  /** GS1 Digital Link resolver records. */
+  links: ProductLink[];
   manufacturer: { id: string; name: string; country: string };
   lotCount: number;
   createdAt: string;
+  updatedAt: string | null;
 }
 
 export interface LotSummary {
@@ -104,6 +156,8 @@ export interface LotSummary {
   createdAt: string;
   product: { id: string; name: string; gtin: string; category: ProductCategory };
   manufacturer: { id: string; name: string };
+  /** Only with `?packable=true`: loose units your organisation holds. */
+  packableUnits?: number;
 }
 
 export interface LotDetail extends LotSummary {
@@ -191,6 +245,7 @@ export interface VerifyResult {
     description: string;
     attributes: Attributes;
     imageUrl: string | null;
+    links: ProductLink[];
   } | null;
   manufacturer: { id: string; name: string; country: string; publicKey: Hex; fingerprint: string } | null;
   lot: {
@@ -260,6 +315,7 @@ export interface Stats {
     anchored: boolean;
   }>;
   recentAlerts: Alert[];
+  reports: { open: number; new: number };
 }
 
 export interface Anchor {
@@ -290,4 +346,148 @@ export interface Meta {
   version: string;
   verifyBaseUrl: string;
   chain: ChainInfo;
+}
+
+export interface ReportReceipt {
+  reference: string;
+  status: ReportStatus;
+  createdAt: string;
+  duplicate: boolean;
+}
+
+/** A consumer report as partners see it in the portal. */
+export interface Report {
+  id: string;
+  reference: string;
+  category: ReportCategory;
+  description: string;
+  status: ReportStatus;
+  gtin: string;
+  lot: string | null;
+  serial: string | null;
+  productName: string | null;
+  lotId: string | null;
+  itemStatus: ItemStatus | null;
+  verdict: Verdict | null;
+  purchasePlace: string | null;
+  purchasedOn: string | null;
+  contact: string | null;
+  country: string | null;
+  lang: 'en' | 'bn';
+  createdAt: string;
+  updatedAt: string;
+  updates: Array<{ status: ReportStatus; note: string | null; by: string; at: string }>;
+  canHandle: boolean;
+}
+
+export interface ReportList {
+  total: number;
+  byStatus: Record<ReportStatus, number>;
+  reports: Report[];
+}
+
+/** An organisation API key. The key itself is only ever shown once, when it is created. */
+export interface ApiKey {
+  id: string;
+  name: string;
+  prefix: string;
+  scopes: ApiKeyScope[];
+  /** `suspended`: the administrator who created it was deactivated. */
+  status: 'active' | 'expired' | 'revoked' | 'suspended';
+  createdAt: string;
+  expiresAt: string | null;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+  createdBy: { id: string; name: string };
+}
+
+export interface Webhook {
+  id: string;
+  url: string;
+  description: string | null;
+  events: WebhookEvent[];
+  active: boolean;
+  disabledReason: string | null;
+  previousSecretExpiresAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  createdBy: { id: string; name: string };
+  deliveries: {
+    pending: number;
+    failedLastDay: number;
+    last: { status: WebhookDeliveryStatus; at: string; responseStatus: number | null } | null;
+  };
+}
+
+export interface WebhookDelivery {
+  id: string;
+  eventType: string;
+  status: WebhookDeliveryStatus;
+  attempts: number;
+  responseStatus: number | null;
+  durationMs: number | null;
+  error: string | null;
+  createdAt: string;
+  lastAttemptAt: string | null;
+  nextAttemptAt: string | null;
+  deliveredAt: string | null;
+  payload: unknown;
+}
+
+/** A case or pallet (GS1 logistic unit) identified by its SSCC. */
+export interface ContainerSummary {
+  id: string;
+  sscc: string;
+  kind: ContainerKind;
+  label: string | null;
+  status: ContainerStatus;
+  digitalLink: string;
+  packedBy: { id: string; name: string };
+  custodian: { id: string; name: string };
+  pendingRecipient: { id: string; name: string } | null;
+  unitCount: number;
+  lotCount: number;
+  createdAt: string;
+  updatedAt: string;
+  unpackedAt: string | null;
+  permissions: { ship: boolean; receive: boolean; unpack: boolean };
+}
+
+export interface ContainerLot {
+  lotId: string;
+  lot: string;
+  gtin: string;
+  productName: string;
+  expiresOn: string | null;
+  units: number;
+}
+
+export interface ContainerDetail extends ContainerSummary {
+  contents: Array<ContainerLot & { serials: string[] }>;
+  history: Array<{
+    eventId: string;
+    type: EventType;
+    occurredAt: string;
+    lotId: string;
+    lot: string;
+    itemCount: number;
+    actor: { id: string; name: string };
+    recipient: { id: string; name: string } | null;
+    location: EventLocation | null;
+  }>;
+}
+
+export interface ContainerLabel {
+  sscc: string;
+  humanReadable: string;
+  kind: ContainerKind;
+  label: string | null;
+  status: ContainerStatus;
+  url: string;
+  qrSvg: string;
+  shipFrom: { name: string; country: string | null };
+  shipTo: { id: string; name: string } | null;
+  unitCount: number;
+  contents: ContainerLot[];
+  packedAt: string;
 }

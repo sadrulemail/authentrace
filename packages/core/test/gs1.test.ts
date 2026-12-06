@@ -1,12 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildDigitalLink,
+  buildSscc,
   completeGtin,
   gtinCheckDigit,
   isValidGtin,
   isValidLotOrSerial,
+  isValidSscc,
+  LINK_TYPE_LABELS,
+  linkTypeIri,
   normalizeGtin,
+  parseLinkType,
   parseProductCode,
+  PLATFORM_LINK_TYPES,
+  PRODUCT_LINK_TYPES,
+  ssccDigitalLink,
 } from '../src/index.js';
 
 describe('GTIN', () => {
@@ -94,5 +102,52 @@ describe('GS1 element strings (DataMatrix)', () => {
       expiry: '2027-06-30',
       format: 'element-string',
     });
+  });
+});
+
+describe('Digital Link resolver link types', () => {
+  it('reads every spelling clients use for a link type', () => {
+    expect(parseLinkType('gs1:pip')).toBe('pip');
+    expect(parseLinkType('https://ref.gs1.org/voc/epil')).toBe('epil');
+    expect(parseLinkType('https://gs1.org/voc/certificationInfo')).toBe('certificationInfo');
+    expect(parseLinkType('http://gs1.org/voc/defaultLink')).toBe('defaultLink');
+    expect(parseLinkType(' safetyInfo ')).toBe('safetyInfo');
+  });
+
+  it('rejects names outside the vocabulary and inherited object keys', () => {
+    expect(parseLinkType('gs1:leaflet')).toBeNull();
+    expect(parseLinkType('gs1:toString')).toBeNull();
+    expect(parseLinkType('constructor')).toBeNull();
+    expect(parseLinkType('https://example.com/voc/pip')).toBeNull();
+    expect(parseLinkType('linkset')).toBeNull();
+  });
+
+  it('labels and expands every published link type', () => {
+    for (const type of [...PRODUCT_LINK_TYPES, ...PLATFORM_LINK_TYPES]) {
+      expect(LINK_TYPE_LABELS[type]).toEqual(expect.any(String));
+      expect(linkTypeIri(type)).toBe(`https://ref.gs1.org/voc/${type}`);
+    }
+  });
+});
+
+describe('SSCC (cases and pallets)', () => {
+  it('validates the check digit, as in the GS1 General Specifications examples', () => {
+    expect(isValidSscc('006141411234567890')).toBe(true);
+    expect(isValidSscc('106141411234567897')).toBe(true);
+    expect(isValidSscc('006141411234567891')).toBe(false);
+    expect(isValidSscc('06141411234567890')).toBe(false);
+    expect(isValidSscc('0061414112345678ab')).toBe(false);
+  });
+
+  it('builds SSCCs from a company prefix and a serial reference', () => {
+    expect(buildSscc(0, '0614141', 123456789)).toBe('006141411234567890');
+    expect(buildSscc(1, '0614141', 123456789n)).toBe('106141411234567897');
+    const sscc = buildSscc(0, '0200001', 1);
+    expect(sscc).toBe('002000010000000010');
+    expect(isValidSscc(sscc)).toBe(true);
+    expect(() => buildSscc(0, '0200001', 10n ** 9n)).toThrow(RangeError);
+    expect(() => buildSscc(10, '0200001', 1)).toThrow(RangeError);
+    expect(() => buildSscc(0, '12345', 1)).toThrow(RangeError);
+    expect(ssccDigitalLink(sscc)).toBe('https://id.gs1.org/00/002000010000000010');
   });
 });

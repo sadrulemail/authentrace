@@ -1,9 +1,22 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { Boxes, Plus } from 'lucide-react';
+import { Boxes, FileSpreadsheet, Plus } from 'lucide-react';
+import { useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { CATEGORY_STYLE, LotStatusBadge } from '../../components/domain';
-import { ButtonLink, Card, cx, EmptyState, ErrorNotice, PageHeader, Spinner } from '../../components/ui';
-import { api, query } from '../../lib/api';
+import {
+  Button,
+  ButtonLink,
+  Card,
+  cx,
+  EmptyState,
+  errorMessage,
+  ErrorNotice,
+  Field,
+  Input,
+  PageHeader,
+  Spinner,
+} from '../../components/ui';
+import { api, download, query } from '../../lib/api';
 import { useUser } from '../../lib/auth';
 import { countryName, formatDate, formatNumber } from '../../lib/format';
 import type { LotSummary } from '../../lib/types';
@@ -20,6 +33,7 @@ export default function Lots() {
   const status = params.get('status') ?? '';
   const productId = params.get('productId') ?? undefined;
   const canCreate = user.organization.type === 'manufacturer' && user.role !== 'viewer';
+  const [exporting, setExporting] = useState(false);
 
   const lots = useQuery({
     queryKey: ['lots', status, productId],
@@ -33,13 +47,23 @@ export default function Lots() {
         title="Lots"
         description="Production lots your organisation made, handled or received. Every unit in a lot is serialised and signed."
         actions={
-          canCreate && (
-            <ButtonLink to={productId ? `/app/lots/new?productId=${productId}` : '/app/lots/new'} icon={Plus}>
-              New lot
-            </ButtonLink>
-          )
+          <>
+            <Button variant="secondary" icon={FileSpreadsheet} onClick={() => setExporting((open) => !open)}>
+              FSMA 204 export
+            </Button>
+            {canCreate && (
+              <ButtonLink
+                to={productId ? `/app/lots/new?productId=${productId}` : '/app/lots/new'}
+                icon={Plus}
+              >
+                New lot
+              </ButtonLink>
+            )}
+          </>
         }
       />
+
+      {exporting && <Fsma204Export onClose={() => setExporting(false)} />}
 
       <Card padded={false}>
         <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 p-4">
@@ -161,5 +185,75 @@ export default function Lots() {
         )}
       </Card>
     </>
+  );
+}
+
+/**
+ * The FDA Food Traceability Rule lets FDA ask for an electronic sortable spreadsheet of the key
+ * data elements of a food's critical tracking events within 24 hours (21 CFR 1.1455(c)(3)(ii)).
+ */
+function Fsma204Export({ onClose }: { onClose: () => void }) {
+  const today = new Date().toISOString().slice(0, 10);
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState(today);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setError(null);
+    if (from && to && from > to) {
+      setError('The start date is after the end date.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await download(
+        `/v1/exports/fsma204${query({ from, to })}`,
+        `fsma204-food-${from || 'start'}-${to || today}.csv`,
+      );
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card
+      title="FSMA 204 sortable spreadsheet"
+      description="Transformation, shipping and receiving events of the food lots you can see, one row per event with its key data elements, sorted by traceability lot code. FDA can request this within 24 hours."
+      className="mb-6"
+    >
+      <form onSubmit={submit} className="flex flex-wrap items-end gap-3">
+        <Field label="From">
+          {(props) => (
+            <Input
+              {...props}
+              type="date"
+              max={today}
+              value={from}
+              onChange={(e) => setFrom(e.target.value)}
+            />
+          )}
+        </Field>
+        <Field label="To">
+          {(props) => (
+            <Input {...props} type="date" max={today} value={to} onChange={(e) => setTo(e.target.value)} />
+          )}
+        </Field>
+        <Button type="submit" icon={FileSpreadsheet} loading={busy}>
+          Download CSV
+        </Button>
+        <Button type="button" variant="ghost" onClick={onClose}>
+          Close
+        </Button>
+        {error && (
+          <p className="w-full text-sm text-rose-700" role="alert">
+            {error}
+          </p>
+        )}
+      </form>
+    </Card>
   );
 }

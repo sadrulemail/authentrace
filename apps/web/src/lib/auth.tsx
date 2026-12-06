@@ -1,8 +1,8 @@
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Navigate, useLocation } from 'react-router';
 import { api, setAuthToken, setUnauthorizedHandler } from './api';
-import type { User } from './types';
+import type { LoginResponse, SessionResponse, User } from './types';
 
 interface Session {
   token: string;
@@ -10,10 +10,19 @@ interface Session {
   expiresAt: number;
 }
 
+/** The first sign-in step either signs in or asks for the second factor. */
+export type LoginOutcome = { status: 'signed-in'; user: User } | { status: 'mfa'; challenge: string };
+
 interface Auth {
   user: User | null;
-  login: (email: string, password: string) => Promise<User>;
+  login: (email: string, password: string) => Promise<LoginOutcome>;
+  completeMfa: (challenge: string, code: string) => Promise<User>;
+  /** Adopts a token the API re-issued (after a password change, 2FA change, or "sign out elsewhere"). */
+  applySession: (response: SessionResponse) => void;
+  /** Signs out on the user's request: the next sign-in starts at the portal home. */
   logout: () => void;
+  /** True after `logout`, until the next sign-in; an expired session keeps the page to return to. */
+  signedOut: boolean;
 }
 
 const STORAGE_KEY = 'authentrace.session';
@@ -41,6 +50,14 @@ function loadSession(): Session | null {
   return null;
 }
 
+function store(session: Session) {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(session));
+  } catch {
+    // private mode: the session lasts for this tab only
+  }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   const [session, setSession] = useState<Session | null>(() => {
@@ -49,44 +66,96 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return restored;
   });
 
+  const [signedOut, setSignedOut] = useState(false);
+
+  // Both state updates land in the same render, so RequireAuth sees why the session ended.
+  const endSession = useCallback(
+    (deliberate: boolean) => {
+      localStorage.removeItem(STORAGE_KEY);
+      setAuthToken(null);
+      setSignedOut(deliberate);
+      setSession(null);
+      queryClient.clear();
+    },
+    [queryClient],
+  );
   const logout = useCallback(() => {
-    localStorage.removeItem(STORAGE_KEY);
-    setAuthToken(null);
-    setSession(null);
-    queryClient.clear();
-  }, [queryClient]);
+    // Ends the token on the server as well. The request is sent with the current token before it
+    // is cleared below; signing out here does not wait for it, or depend on it succeeding.
+    void api('/v1/auth/logout', { method: 'POST' }).catch(() => undefined);
+    endSession(true);
+  }, [endSession]);
+  const expire = useCallback(() => endSession(false), [endSession]);
 
   useEffect(() => {
-    setUnauthorizedHandler(logout);
+    setUnauthorizedHandler(expire);
     return () => setUnauthorizedHandler(null);
-  }, [logout]);
+  }, [expire]);
 
   // Sign out when the token expires while the tab is open.
   useEffect(() => {
     if (!session) return;
-    const timer = setTimeout(logout, Math.max(session.expiresAt - Date.now(), 0));
+    const timer = setTimeout(expire, Math.max(session.expiresAt - Date.now(), 0));
     return () => clearTimeout(timer);
-  }, [session, logout]);
+  }, [session, expire]);
 
-  const login = useCallback(async (email: string, password: string) => {
-    const response = await api<{ token: string; user: User }>('/v1/auth/login', {
-      method: 'POST',
-      body: { email, password },
-    });
+  const applySession = useCallback((response: SessionResponse) => {
     const next: Session = {
       token: response.token,
       user: response.user,
       expiresAt: tokenExpiry(response.token),
     };
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    store(next);
     setAuthToken(next.token);
+    setSignedOut(false);
     setSession(next);
-    return response.user;
   }, []);
 
+  // The stored user can go stale (an administrator changed the role, 2FA was switched on
+  // elsewhere): refresh it when the portal loads and when the window regains focus, and keep
+  // the stored copy current so a reload starts from the fresh profile.
+  const me = useQuery({
+    queryKey: ['me', session?.token],
+    queryFn: async () => {
+      const fresh = await api<User>('/v1/auth/me');
+      // Only if no newer token was stored while this request was in flight.
+      const stored = loadSession();
+      if (stored && stored.token === session?.token) store({ ...stored, user: fresh });
+      return fresh;
+    },
+    enabled: session !== null,
+    staleTime: 60_000,
+  });
+  const user = session ? (me.data ?? session.user) : null;
+
+  const login = useCallback(
+    async (email: string, password: string): Promise<LoginOutcome> => {
+      const response = await api<LoginResponse>('/v1/auth/login', {
+        method: 'POST',
+        body: { email, password },
+      });
+      if (response.mfaRequired) return { status: 'mfa', challenge: response.challenge };
+      applySession(response);
+      return { status: 'signed-in', user: response.user };
+    },
+    [applySession],
+  );
+
+  const completeMfa = useCallback(
+    async (challenge: string, code: string) => {
+      const response = await api<SessionResponse>('/v1/auth/login/mfa', {
+        method: 'POST',
+        body: { challenge, code },
+      });
+      applySession(response);
+      return response.user;
+    },
+    [applySession],
+  );
+
   const value = useMemo<Auth>(
-    () => ({ user: session?.user ?? null, login, logout }),
-    [session, login, logout],
+    () => ({ user, login, completeMfa, applySession, logout, signedOut }),
+    [user, login, completeMfa, applySession, logout, signedOut],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
@@ -105,9 +174,10 @@ export function useUser(): User {
 }
 
 export function RequireAuth({ children }: { children: ReactNode }) {
-  const { user } = useAuth();
+  const { user, signedOut } = useAuth();
   const location = useLocation();
   if (!user) {
+    if (signedOut) return <Navigate to="/login" replace />;
     return <Navigate to={`/login?next=${encodeURIComponent(location.pathname + location.search)}`} replace />;
   }
   return children;
