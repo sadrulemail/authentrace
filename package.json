@@ -24,7 +24,7 @@
     "contracts:build": "node scripts/forge.mjs build && node scripts/export-artifact.mjs",
     "deploy:registry": "pnpm --filter @authentrace/api deploy:registry",
     "env:init": "node scripts/init-env.mjs",
-    "check": "pnpm lint && pnpm typecheck && pnpm test && pnpm test:contracts"
+    "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm test:contracts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

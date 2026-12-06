@@ -9,7 +9,6 @@
 Scan a QR code, know in two seconds whether a medicine, a garment or a food product is genuine,
 and see every step it took from the factory to your hands.
 
-[![CI](https://github.com/sadrulemail/authentrace/actions/workflows/ci.yml/badge.svg)](https://github.com/sadrulemail/authentrace/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-0f766e.svg)](LICENSE)
 ![Node.js 22](https://img.shields.io/badge/node-%E2%89%A522.13-0f766e)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.9-0f766e)
@@ -292,7 +291,7 @@ The service wallet receives only the anchoring and recall roles; the admin role 
 | Cryptography   | Ed25519 and SHA-256 / keccak-256 via audited `@noble` libraries, RFC 8785 canonical JSON |
 | Smart contract | Solidity 0.8.28, OpenZeppelin Contracts 5 (`AccessControl`, `MerkleProof`), Foundry      |
 | Standards      | GS1 Digital Link, GS1 EPCIS 2.0 / CBV 2.0, EU ESPR Digital Product Passport              |
-| Delivery       | Docker multi-stage images, nginx with a strict CSP, GitHub Actions CI, Dependabot        |
+| Delivery       | Docker multi-stage images, nginx with a strict CSP                                       |
 
 ## Project structure
 
@@ -336,7 +335,7 @@ pnpm test:contracts   # Foundry unit and fuzz tests (requires Foundry)
 - **Contract**: roles and operator rotation, anchoring, recalls, proof verification against a vector
   produced by the TypeScript code, and fuzz tests.
 
-CI runs all of it on every pull request, plus the Docker image builds.
+Run `pnpm check` before pushing; `docker compose build` checks the images.
 
 ## Roadmap
 
