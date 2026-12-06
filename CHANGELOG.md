@@ -26,6 +26,9 @@ All notable changes to this project are documented here. The format follows
   lot or for a date range.
 - Settings `RATE_LIMIT_REPORT`, `WEBHOOK_INTERVAL_SECONDS`, `WEBHOOK_TIMEOUT_SECONDS` and
   `WEBHOOK_ALLOW_PRIVATE_NETWORKS`.
+- **Docker Hub images** `sadrulemail/authentrace-api` and `sadrulemail/authentrace-web` for amd64
+  and arm64, with an SBOM and build provenance; `docker-compose.hub.yml` runs the stack from them
+  without building.
 
 ### Changed
 

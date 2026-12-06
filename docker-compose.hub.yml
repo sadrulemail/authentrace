@@ -1,0 +1,13 @@
+# Runs the stack from the images published on Docker Hub instead of building them.
+# Everything else (database, chain, settings, ports) comes from docker-compose.yml.
+#   docker compose -f docker-compose.yml -f docker-compose.hub.yml up -d
+# Images: hub.docker.com/r/sadrulemail/authentrace-api and …/authentrace-web (linux/amd64, linux/arm64).
+# AUTHENTRACE_TAG picks the tag (default: latest), e.g. AUTHENTRACE_TAG=sha-eca0e50 for one commit.
+services:
+  api:
+    build: !reset null
+    image: sadrulemail/authentrace-api:${AUTHENTRACE_TAG:-latest}
+
+  web:
+    build: !reset null
+    image: sadrulemail/authentrace-web:${AUTHENTRACE_TAG:-latest}

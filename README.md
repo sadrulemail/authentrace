@@ -14,6 +14,7 @@ and see every step it took from the factory to your hands.
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.9-0f766e)
 ![GS1 Digital Link](https://img.shields.io/badge/GS1-Digital%20Link%20%C2%B7%20EPCIS%202.0-0f766e)
 ![Solidity](https://img.shields.io/badge/Solidity-0.8.28-0f766e)
+[![Docker Hub](https://img.shields.io/badge/Docker%20Hub-amd64%20%C2%B7%20arm64-0f766e)](https://hub.docker.com/r/sadrulemail/authentrace-api)
 
 [Quick start](#quick-start) · [Features](#features) · [How it works](#how-it-works) ·
 [Architecture](docs/ARCHITECTURE.md) · [API guide](docs/API.md) · [Security](SECURITY.md)
@@ -169,7 +170,28 @@ Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Quick start
 
-### Option 1: Docker (full stack)
+### Option 1: Docker, with the published images
+
+The quickest start, with nothing to build. Requires Docker with Compose and Node.js 22.13+ (only
+to generate secrets).
+
+```bash
+git clone https://github.com/sadrulemail/authentrace.git
+cd authentrace
+node scripts/init-env.mjs          # creates .env with random secrets
+docker compose -f docker-compose.yml -f docker-compose.hub.yml up -d
+```
+
+Open **http://localhost:8080** and sign in with one of the [demo accounts](#demo-accounts) (the
+published web app doesn't list them on its sign-in page). The images,
+[`sadrulemail/authentrace-api`](https://hub.docker.com/r/sadrulemail/authentrace-api) and
+[`sadrulemail/authentrace-web`](https://hub.docker.com/r/sadrulemail/authentrace-web), run on amd64
+and arm64. `latest` is the newest build of `main`; each build is also tagged `sha-<commit>`, and
+`AUTHENTRACE_TAG=sha-eca0e50` pins one. To update, run the same command with `pull` instead of
+`up -d`, then `up -d` again. Port settings and `down` work as in Option 2, with the same two `-f`
+options.
+
+### Option 2: Docker, built from source
 
 Requires Docker with Compose and Node.js 22.13+ (only to generate secrets).
 
@@ -192,7 +214,7 @@ WEB_HOST_PORT=8081 ANVIL_HOST_PORT=8546 STACK_PUBLIC_URL=http://localhost:8081 d
 
 Stop the stack with `docker compose down` (add `-v` to delete its database and chain too).
 
-### Option 2: Local development
+### Option 3: Local development
 
 Requires Node.js 22.13+ and pnpm 10 (`npm install -g pnpm`).
 
@@ -291,7 +313,7 @@ The service wallet receives only the anchoring and recall roles; the admin role 
 | Cryptography   | Ed25519 and SHA-256 / keccak-256 via audited `@noble` libraries, RFC 8785 canonical JSON |
 | Smart contract | Solidity 0.8.28, OpenZeppelin Contracts 5 (`AccessControl`, `MerkleProof`), Foundry      |
 | Standards      | GS1 Digital Link, GS1 EPCIS 2.0 / CBV 2.0, EU ESPR Digital Product Passport              |
-| Delivery       | Docker multi-stage images, nginx with a strict CSP                                       |
+| Delivery       | Docker multi-stage images (amd64 and arm64, on Docker Hub), nginx with a strict CSP      |
 
 ## Project structure
 
