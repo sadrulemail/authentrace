@@ -1,5 +1,6 @@
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
+import { API_VERSION } from '../lib/version.js';
 import { actorOf } from '../plugins/auth.js';
 import type { Services } from '../services/index.js';
 import { assertCanWrite } from '../services/util.js';
@@ -55,7 +56,7 @@ export const publicRoutes =
       { schema: { tags: ['Public'], summary: 'Platform and blockchain configuration' } },
       async () => ({
         name: 'AuthenTrace',
-        version: '1.0.0',
+        version: API_VERSION,
         verifyBaseUrl: services.config.publicVerifyUrl,
         chain: services.chain.info,
       }),

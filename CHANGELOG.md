@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-07
+
 ### Added
 
 - **Two-factor sign-in** (TOTP authenticator apps) with one-time recovery codes; account lockout
@@ -27,8 +29,8 @@ All notable changes to this project are documented here. The format follows
 - Settings `RATE_LIMIT_REPORT`, `WEBHOOK_INTERVAL_SECONDS`, `WEBHOOK_TIMEOUT_SECONDS` and
   `WEBHOOK_ALLOW_PRIVATE_NETWORKS`.
 - **Docker Hub images** `sadrulemail/authentrace-api` and `sadrulemail/authentrace-web` for amd64
-  and arm64, with an SBOM and build provenance; `docker-compose.hub.yml` runs the stack from them
-  without building.
+  and arm64, with an SBOM and build provenance, tagged by version (`1.1.0`, `1.1`), by commit and
+  `latest`; `docker-compose.hub.yml` runs the stack from them without building.
 
 ### Changed
 
@@ -38,6 +40,7 @@ All notable changes to this project are documented here. The format follows
   signs in again once after upgrading.
 - Database migrations `002` to `007` add account security, reports, product links, integrations,
   aggregation and signed-out sessions; they apply automatically at start-up.
+- The API reports the version in its `package.json` (`/v1/meta`, OpenAPI) instead of a fixed one.
 
 ## [1.0.0] - 2026-12-05
 
@@ -64,3 +67,7 @@ First release.
   anchors, partner directory and onboarding.
 - PostgreSQL with append-only ledger triggers; embedded PGlite for development and tests.
 - Docker Compose stack (PostgreSQL, Anvil, API, nginx) and GitHub Actions CI.
+
+[Unreleased]: https://github.com/sadrulemail/authentrace/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/sadrulemail/authentrace/compare/dbe0b5e...v1.1.0
+[1.0.0]: https://github.com/sadrulemail/authentrace/commit/dbe0b5e

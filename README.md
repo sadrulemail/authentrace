@@ -186,10 +186,10 @@ Open **http://localhost:8080** and sign in with one of the [demo accounts](#demo
 published web app doesn't list them on its sign-in page). The images,
 [`sadrulemail/authentrace-api`](https://hub.docker.com/r/sadrulemail/authentrace-api) and
 [`sadrulemail/authentrace-web`](https://hub.docker.com/r/sadrulemail/authentrace-web), run on amd64
-and arm64. `latest` is the newest build of `main`; each build is also tagged `sha-<commit>`, and
-`AUTHENTRACE_TAG=sha-eca0e50` pins one. To update, run the same command with `pull` instead of
-`up -d`, then `up -d` again. Port settings and `down` work as in Option 2, with the same two `-f`
-options.
+and arm64. `latest` is the newest build of `main`; releases are tagged by version (`1.1.0`, `1.1`)
+and every build by commit (`sha-<commit>`). To pin one, add `AUTHENTRACE_TAG=1.1.0` to `.env`. To
+update, run the same command with `pull` instead of `up -d`, then `up -d` again. Port settings and
+`down` work as in Option 2, with the same two `-f` options.
 
 ### Option 2: Docker, built from source
 

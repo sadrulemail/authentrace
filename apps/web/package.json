@@ -1,6 +1,6 @@
 {
   "name": "@authentrace/web",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "AuthenTrace web app: public product verification and the partner portal",
   "type": "module",

@@ -15,6 +15,7 @@ import type { ChainGateway } from './chain/index.js';
 import type { Config } from './config.js';
 import type { Database } from './db/client.js';
 import { AppError } from './lib/errors.js';
+import { API_VERSION } from './lib/version.js';
 import { authPlugin } from './plugins/auth.js';
 import { authRoutes } from './routes/auth.js';
 import { containerRoutes } from './routes/containers.js';
@@ -60,7 +61,7 @@ export async function buildApp({ config, db, chain, logger = false }: BuildAppOp
     openapi: {
       info: {
         title: 'AuthenTrace API',
-        version: '1.0.0',
+        version: API_VERSION,
         description:
           'Supply chain traceability and product authentication. Partners record signed, hash-chained custody events; ' +
           'consumers verify units through their QR codes; event batches are anchored on an EVM blockchain.',

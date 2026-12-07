@@ -2,7 +2,7 @@
 # Everything else (database, chain, settings, ports) comes from docker-compose.yml.
 #   docker compose -f docker-compose.yml -f docker-compose.hub.yml up -d
 # Images: hub.docker.com/r/sadrulemail/authentrace-api and …/authentrace-web (linux/amd64, linux/arm64).
-# AUTHENTRACE_TAG picks the tag (default: latest), e.g. AUTHENTRACE_TAG=sha-eca0e50 for one commit.
+# AUTHENTRACE_TAG picks the tag (default: latest): a release such as 1.1.0 or 1.1, or sha-<commit>.
 services:
   api:
     build: !reset null

@@ -1,4 +1,5 @@
 import { completeGtin, lotKey, parseProductCode, verifyItemCode, verifyMerkleProof } from '@authentrace/core';
+import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { seedDemoData } from '../src/seed/demo.js';
 import { createTestApp, FakeChain, silentLog, type Response, type TestApp } from './helpers.js';
@@ -42,6 +43,16 @@ describe('platform', () => {
     const meta = await t.request('GET', '/v1/meta');
     expect(meta.body.verifyBaseUrl).toBe('https://verify.example.test');
     expect(meta.body.chain).toMatchObject({ mode: 'evm', chainId: 31337 });
+  });
+
+  it('reports the version in its package.json, the same as the release', async () => {
+    const version = (path: string) =>
+      (JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8')) as { version: string }).version;
+    const api = version('../package.json');
+    expect(api).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(version('../../../package.json')).toBe(api);
+    expect((await t.request('GET', '/v1/meta')).body.version).toBe(api);
+    expect((await t.request('GET', '/docs/json')).body.info.version).toBe(api);
   });
 
   it('publishes an OpenAPI document', async () => {

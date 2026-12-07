@@ -1,6 +1,6 @@
 {
   "name": "@authentrace/core",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "Shared domain logic: canonical hashing, Ed25519 signatures, Merkle proofs, GS1 identifiers and counterfeit risk rules.",
   "license": "MIT",
