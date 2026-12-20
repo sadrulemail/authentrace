@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-20
+
 ### Added
 
 - **GS1 EPCIS 2.0 capture**: partners' own systems record shipments, receipts, storage,
@@ -123,6 +125,7 @@ First release.
 - PostgreSQL with append-only ledger triggers; embedded PGlite for development and tests.
 - Docker Compose stack (PostgreSQL, Anvil, API, nginx) and GitHub Actions CI.
 
-[Unreleased]: https://github.com/sadrulemail/authentrace/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/sadrulemail/authentrace/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/sadrulemail/authentrace/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/sadrulemail/authentrace/compare/dbe0b5e...v1.1.0
 [1.0.0]: https://github.com/sadrulemail/authentrace/commit/dbe0b5e
