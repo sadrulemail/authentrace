@@ -100,6 +100,7 @@ const en = {
   'verify.checkKey': 'Same manufacturer key on the production record',
   'verify.checkHashes': 'Fingerprint of {count} record (SHA-256)|Fingerprints of {count} records (SHA-256)',
   'verify.checkSignatures': 'Signatures on every hand-over',
+  'verify.checkRecords': 'Every record is about this pack and shown as it was signed',
   'verify.checkProofs': 'Blockchain proof for {count} record|Blockchain proofs for {count} records',
   'verify.skipCode': 'Not checked: the code was typed in, not scanned',
   'verify.skipProofs': 'Records are waiting to be anchored',
@@ -116,6 +117,7 @@ const en = {
     'Scratch the silver panel on the pack and enter the PIN. A PIN works on one phone only, so a copied pack is caught.',
   'verify.pinPlaceholder': 'XXXX-XXXX',
   'verify.pinSubmit': 'Submit PIN',
+  'verify.pinIncomplete': 'A PIN has 8 letters and digits. Check the panel and try again.',
   'verify.pinRegistered': 'This pack is registered to your phone.',
   'verify.pinTaken':
     'This pack was already registered with its PIN. If you registered it, you are all set. If the panel on your pack is still unscratched, the pack is likely a copy.',
@@ -250,6 +252,7 @@ const bn: Record<Key, string> = {
   'verify.checkKey': 'উৎপাদন রেকর্ডে প্রস্তুতকারকের একই কী',
   'verify.checkHashes': '{count}টি রেকর্ডের ডিজিটাল ছাপ (SHA-256)',
   'verify.checkSignatures': 'প্রতিটি হাতবদলের স্বাক্ষর',
+  'verify.checkRecords': 'প্রতিটি রেকর্ড এই প্যাকেটেরই এবং স্বাক্ষরের সময় যেমন ছিল তেমনই দেখানো হয়েছে',
   'verify.checkProofs': '{count}টি রেকর্ডের ব্লকচেইন প্রমাণ',
   'verify.skipCode': 'যাচাই করা হয়নি: কোডটি স্ক্যান না করে হাতে লেখা হয়েছে',
   'verify.skipProofs': 'রেকর্ডগুলো ব্লকচেইনে সংরক্ষণের অপেক্ষায় আছে',
@@ -266,6 +269,7 @@ const bn: Record<Key, string> = {
     'প্যাকেটের রূপালি অংশটি ঘষে পিনটি লিখুন। একটি পিন শুধু একটি ফোনেই কাজ করে, তাই নকল প্যাকেট ধরা পড়ে।',
   'verify.pinPlaceholder': 'XXXX-XXXX',
   'verify.pinSubmit': 'পিন জমা দিন',
+  'verify.pinIncomplete': 'পিনে ৮টি ইংরেজি অক্ষর ও সংখ্যা থাকে। প্যাকেট দেখে আবার চেষ্টা করুন।',
   'verify.pinRegistered': 'এই প্যাকেটটি আপনার ফোনে নিবন্ধিত।',
   'verify.pinTaken':
     'এই প্যাকেটটি আগেই পিন দিয়ে নিবন্ধন করা হয়েছে। আপনি নিজে নিবন্ধন করে থাকলে আর কিছু করতে হবে না। আপনার প্যাকেটের রূপালি অংশটি এখনো ঘষা না হয়ে থাকলে প্যাকেটটি সম্ভবত নকল।',
@@ -371,6 +375,8 @@ const EVENTS_BN: Record<EventType, string> = {
   recalled: 'প্রত্যাহার করা হয়েছে',
   packed: 'কেস বা প্যালেটে প্যাক করা হয়েছে',
   unpacked: 'কেস বা প্যালেট থেকে খোলা হয়েছে',
+  shipment_cancelled: 'চালান বাতিল করা হয়েছে',
+  returned: 'ক্রেতা ফেরত দিয়েছেন',
 };
 
 const LINK_TYPES_BN: Record<ProductLinkType, string> = {

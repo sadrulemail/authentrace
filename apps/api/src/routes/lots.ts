@@ -3,8 +3,10 @@ import { z } from 'zod';
 import { actorOf } from '../plugins/auth.js';
 import type { Services } from '../services/index.js';
 import {
+  arrayPage,
   attributes,
   countryCode,
+  displayName,
   eventData,
   eventType,
   idParams,
@@ -31,15 +33,19 @@ export const lotRoutes =
         config: { apiKeyScope: 'read' },
         schema: {
           tags: ['Products'],
-          summary: 'List products',
+          summary: 'List products (the X-Total-Count header has the number of matches)',
           ...secured,
-          querystring: z.object({
+          querystring: arrayPage.extend({
             category: productCategory.optional(),
-            search: z.string().max(100).optional(),
+            search: z.string().max(100).optional().describe('Part of the name or GTIN'),
           }),
         },
       },
-      async (request) => services.products.list(actorOf(request), request.query),
+      async (request, reply) => {
+        const { total, products } = await services.products.list(actorOf(request), request.query);
+        reply.header('X-Total-Count', total);
+        return products;
+      },
     );
 
     app.post(
@@ -52,7 +58,7 @@ export const lotRoutes =
           ...secured,
           body: z.object({
             gtin: z.string().regex(/^\d{8}$|^\d{12,14}$/, 'a GTIN-8, -12, -13 or -14'),
-            name: z.string().min(2).max(160),
+            name: displayName(160),
             category: productCategory,
             description: z.string().max(2000).optional(),
             attributes: attributes.optional(),
@@ -89,7 +95,7 @@ export const lotRoutes =
           params: idParams,
           body: z
             .object({
-              name: z.string().min(2).max(160),
+              name: displayName(160),
               description: z.string().max(2000),
               attributes,
               imageUrl: webUrl.nullable(),
@@ -110,11 +116,17 @@ export const lotRoutes =
         config: { apiKeyScope: 'read' },
         schema: {
           tags: ['Lots'],
-          summary: 'List production lots visible to your organisation',
+          summary:
+            'List production lots visible to your organisation (the X-Total-Count header has the number of matches)',
           ...secured,
-          querystring: z.object({
+          querystring: arrayPage.extend({
             status: z.enum(['active', 'recalled']).optional(),
             productId: z.uuid().optional(),
+            search: z
+              .string()
+              .max(100)
+              .optional()
+              .describe('Part of the lot number, product name or GTIN, or a whole serial number'),
             packable: z
               .enum(['true', 'false'])
               .optional()
@@ -122,11 +134,14 @@ export const lotRoutes =
           }),
         },
       },
-      async (request) =>
-        services.lots.list(actorOf(request), {
+      async (request, reply) => {
+        const { total, lots } = await services.lots.list(actorOf(request), {
           ...request.query,
           packable: request.query.packable === 'true',
-        }),
+        });
+        reply.header('X-Total-Count', total);
+        return lots;
+      },
     );
 
     app.post(
@@ -143,7 +158,7 @@ export const lotRoutes =
             quantity: z.number().int().min(1),
             manufacturedOn: z.iso.date(),
             expiresOn: z.iso.date().nullable().optional(),
-            facility: z.string().min(2).max(120),
+            facility: displayName(120),
             originCountry: countryCode,
             targetMarket: countryCode.nullable().optional(),
             serialPrefix: z
@@ -254,7 +269,7 @@ export const lotRoutes =
           summary: 'Recall a lot (its manufacturer or a regulator); published on-chain when enabled',
           ...secured,
           params: idParams,
-          body: z.object({ reason: z.string().min(5).max(500) }),
+          body: z.object({ reason: z.string().trim().min(5).max(500) }),
         },
       },
       async (request) => services.lots.recall(actorOf(request), request.params.id, request.body.reason),

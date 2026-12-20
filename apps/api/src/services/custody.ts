@@ -1,6 +1,7 @@
 import {
   EVENT_TYPE_INFO,
   requiresCustody,
+  type ContainerKind,
   type EventLocation,
   type EventType,
   type ItemStatus,
@@ -11,6 +12,7 @@ import { CUSTODIAN_TYPES, type Actor } from '../domain.js';
 import { badRequest, forbidden, unprocessable } from '../lib/errors.js';
 import type { EventLedger, EventView, LockedLot } from './ledger.js';
 import { lockLot } from './lots.js';
+import type { Notifier } from './notifier.js';
 import type { OrganizationService } from './organizations.js';
 import { assertCanWrite, HANDLED_STATUSES } from './util.js';
 
@@ -36,16 +38,23 @@ export interface RecordInOptions {
   quantity?: number | undefined;
 }
 
+const DAY_MS = 86_400_000;
+/** Dates carry no time zone, and a calendar day starts and ends up to 14 hours apart around the world. */
+const ZONE_SLACK_MS = 14 * 3_600_000;
+
 const NOT_FINAL: readonly ItemStatus[] = ['commissioned', 'in_transit', 'in_stock'];
 
 /** Units packed in a case only move (or are sold) with the case, through the case workflow. */
-const CASE_BOUND: readonly EventType[] = ['shipped', 'received', 'sold', 'unpacked'];
+const CASE_BOUND: readonly EventType[] = ['shipped', 'received', 'sold', 'unpacked', 'shipment_cancelled'];
 
 /** Which units of the lot the actor may apply an event of this type to. */
 function eligibility(type: EventType, actor: Actor): { sql: string; statuses: readonly ItemStatus[] } {
   if (type === 'received') return { sql: 'i.pending_recipient_org_id = $2', statuses: ['in_transit'] };
   if (!requiresCustody(type, actor.orgType)) return { sql: '$2::uuid IS NOT NULL', statuses: NOT_FINAL };
   if (type === 'sold') return { sql: 'i.custodian_org_id = $2', statuses: ['in_stock'] };
+  // The sender holds goods until they are received, and a shop stays the last holder of what it sold.
+  if (type === 'shipment_cancelled') return { sql: 'i.custodian_org_id = $2', statuses: ['in_transit'] };
+  if (type === 'returned') return { sql: 'i.custodian_org_id = $2', statuses: ['sold'] };
   return { sql: 'i.custodian_org_id = $2', statuses: HANDLED_STATUSES };
 }
 
@@ -59,41 +68,155 @@ function containerRule(type: EventType, containerId: string | null): { sql: stri
 const NONE_ELIGIBLE: Partial<Record<EventType, string>> = {
   received: 'Nothing from this lot is in transit to your organisation.',
   sold: 'Your organisation holds no units of this lot in stock. Receive them first.',
+  shipment_cancelled: 'Your organisation has no units of this lot on their way.',
 };
+
+/** Keys of `data` that name the shipment's paperwork, the most general first. */
+const REFERENCE_KEYS = ['reference', 'asn', 'billOfLading', 'invoice', 'purchaseOrder'];
 
 /** Keys of `data` that only the platform's own workflows may set. */
 const RESERVED_DATA_KEYS = ['sscc'];
 
+/** A unit an event was recorded for, with its holder and recipient as they were before the event. */
+export interface AffectedItem {
+  id: string;
+  serial: string;
+  custodian_org_id: string;
+  pending_recipient_org_id: string | null;
+}
+
+/** Goods that were sent, arrived or were called back, as told to the other party. */
+export interface ShipmentNotice {
+  from: string;
+  to: string;
+  lots: Array<{ lotId: string; units: number }>;
+  occurredAt: string;
+  data?: JsonObject | undefined;
+  /** The ledger event of loose units; a case has several, one per lot. */
+  eventId?: string;
+  container?: { id: string; sscc: string; kind: ContainerKind };
+}
+
+function countBy(items: AffectedItem[], key: 'custodian_org_id' | 'pending_recipient_org_id') {
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    const org = item[key];
+    if (org) counts.set(org, (counts.get(org) ?? 0) + 1);
+  }
+  return [...counts];
+}
+
 /**
  * Records custody and handling events. Enforces who may do what: an organisation can only ship,
  * store, sell or decommission units it currently holds; only the named recipient can receive a
- * shipment; retailers sell; regulators may inspect or seize goods held by anyone. Units packed in
- * a case or pallet move with it (see ContainerService) until it is unpacked.
+ * shipment, and only its sender cancel it; retailers sell, and take back what they sold;
+ * regulators may inspect or seize goods held by anyone. Units packed in a case or pallet move
+ * with it (see ContainerService) until it is unpacked.
  */
 export class CustodyService {
   constructor(
     private readonly db: Database,
     private readonly organizations: OrganizationService,
     private readonly ledger: EventLedger,
+    private readonly notifier: Notifier,
   ) {}
 
   async record(actor: Actor, lotId: string, input: RecordEventInput): Promise<EventView> {
+    const eventId = await this.db.transaction((tx) => this.recordLoose(tx, actor, lotId, input));
+    return this.ledger.get(this.db, eventId);
+  }
+
+  /**
+   * Checks and records an event about loose units inside the caller's transaction, and tells the
+   * other party about shipments. Returns the event's id.
+   */
+  async recordLoose(tx: Queryable, actor: Actor, lotId: string, input: RecordEventInput): Promise<string> {
     const info = EVENT_TYPE_INFO[input.type];
     if (!info.recordable) throw badRequest(`"${info.label}" events are created by their own workflow.`);
     const reserved = RESERVED_DATA_KEYS.filter((key) => input.data && key in input.data);
     if (reserved.length)
       throw badRequest(`"${reserved.join('", "')}" is set by the platform, not in event data.`);
     this.assertMayRecord(actor, input.type);
+    // A customer brings back particular units: "every unit we sold" is never what is meant.
+    if (input.type === 'returned' && !input.serials?.length) {
+      throw badRequest('List the serial numbers of the returned units.');
+    }
     const occurredAt = this.eventTime(input.occurredAt);
 
-    const eventId = await this.db.transaction(async (tx) => {
-      const recipient = info.requiresRecipient
-        ? await this.resolveRecipient(tx, actor, input.recipientOrgId)
-        : null;
-      const { eventId: id } = await this.recordIn(tx, actor, lotId, { ...input, occurredAt }, { recipient });
-      return id;
+    const recipient = info.requiresRecipient
+      ? await this.resolveRecipient(tx, actor, input.recipientOrgId)
+      : null;
+    const { eventId, items } = await this.recordIn(tx, actor, lotId, { ...input, occurredAt }, { recipient });
+
+    const notice = (from: string, to: string, units: number): ShipmentNotice => ({
+      from,
+      to,
+      lots: [{ lotId, units }],
+      occurredAt,
+      data: input.data,
+      eventId,
     });
-    return this.ledger.get(this.db, eventId);
+    if (input.type === 'shipped') {
+      await this.announce(tx, 'shipment.sent', notice(actor.orgId, recipient!.id, items.length));
+    } else if (input.type === 'received') {
+      for (const [sender, units] of countBy(items, 'custodian_org_id')) {
+        await this.announce(tx, 'shipment.received', notice(sender, actor.orgId, units));
+      }
+    } else if (input.type === 'shipment_cancelled') {
+      for (const [receiver, units] of countBy(items, 'pending_recipient_org_id')) {
+        await this.announce(tx, 'shipment.cancelled', notice(actor.orgId, receiver, units));
+      }
+    }
+    return eventId;
+  }
+
+  /** Tells the other party about a shipment: the receiver when it is sent or cancelled, the sender when it arrives. */
+  async announce(
+    tx: Queryable,
+    type: 'shipment.sent' | 'shipment.received' | 'shipment.cancelled',
+    shipment: ShipmentNotice,
+  ): Promise<void> {
+    const { rows: parties } = await tx.query<{ id: string; name: string }>(
+      'SELECT id, name FROM organizations WHERE id = ANY ($1::uuid[])',
+      [[shipment.from, shipment.to]],
+    );
+    const party = (id: string) => ({ id, name: parties.find((org) => org.id === id)?.name ?? '' });
+    const { rows } = await tx.query<{ id: string; lot: string; gtin: string; name: string }>(
+      `SELECT b.id, b.lot, p.gtin, p.name FROM batches b JOIN products p ON p.id = b.product_id
+       WHERE b.id = ANY ($1::uuid[]) ORDER BY p.name, b.lot`,
+      [shipment.lots.map((lot) => lot.lotId)],
+    );
+    const unitsOf = new Map(shipment.lots.map((lot) => [lot.lotId, lot.units]));
+    const reference = REFERENCE_KEYS.map((key) => shipment.data?.[key]).find(
+      (value) => typeof value === 'string' && value.trim() !== '',
+    );
+    await this.notifier.publish(
+      tx,
+      {
+        type,
+        data: {
+          eventId: shipment.eventId ?? null,
+          containerId: shipment.container?.id ?? null,
+          sscc: shipment.container?.sscc ?? null,
+          kind: shipment.container?.kind ?? 'units',
+          from: party(shipment.from),
+          to: party(shipment.to),
+          units: shipment.lots.reduce((sum, lot) => sum + lot.units, 0),
+          summary: rows.length === 1 ? `${rows[0]!.name}, lot ${rows[0]!.lot}` : `${rows.length} lots`,
+          lots: rows.map((row) => ({
+            lotId: row.id,
+            lot: row.lot,
+            gtin: row.gtin,
+            productName: row.name,
+            units: unitsOf.get(row.id) ?? 0,
+          })),
+          reference: reference ?? null,
+          occurredAt: shipment.occurredAt,
+        },
+        portalPath: type === 'shipment.received' ? '/app/shipments?direction=outgoing' : '/app/shipments',
+      },
+      { orgIds: [type === 'shipment.received' ? shipment.from : shipment.to] },
+    );
   }
 
   /** Whether the actor's organisation type and role allow recording this type of event at all. */
@@ -123,10 +246,11 @@ export class CustodyService {
     lotId: string,
     input: RecordEventInput & { occurredAt: string },
     options: RecordInOptions = {},
-  ): Promise<{ eventId: string; items: Array<{ id: string; serial: string }> }> {
+  ): Promise<{ eventId: string; items: AffectedItem[] }> {
     const lot = await lockLot(tx, lotId);
     const recipient = options.recipient ?? null;
     if (lot.status === 'recalled') this.assertAllowedWhileRecalled(input.type, lot, recipient?.id);
+    this.assertPlausibleTime(input.type, lot, input.occurredAt);
 
     const containerId = options.containerId ?? null;
     const items = await this.selectItems(tx, lot, actor, input, containerId, options.quantity);
@@ -174,6 +298,21 @@ export class CustodyService {
     }
   }
 
+  /** Nothing happens to a unit before it is made, and nobody sells one after its expiry date. */
+  private assertPlausibleTime(type: EventType, lot: LockedLot, occurredAt: string) {
+    const at = Date.parse(occurredAt);
+    if (at < Date.parse(lot.manufacturedOn) - ZONE_SLACK_MS) {
+      throw unprocessable(
+        `Lot ${lot.lot} was made on ${lot.manufacturedOn}: an event cannot have happened before that.`,
+      );
+    }
+    if (type === 'sold' && lot.expiresOn && at >= Date.parse(lot.expiresOn) + DAY_MS + ZONE_SLACK_MS) {
+      throw unprocessable(
+        `Lot ${lot.lot} expired on ${lot.expiresOn}: expired units cannot be sold. Return or decommission them.`,
+      );
+    }
+  }
+
   private async selectItems(
     tx: Queryable,
     lot: LockedLot,
@@ -184,8 +323,8 @@ export class CustodyService {
   ) {
     const rule = eligibility(input.type, actor);
     const inContainer = containerRule(input.type, containerId);
-    const { rows: eligible } = await tx.query<{ id: string; serial: string }>(
-      `SELECT i.id, i.serial FROM items i
+    const { rows: eligible } = await tx.query<AffectedItem>(
+      `SELECT i.id, i.serial, i.custodian_org_id, i.pending_recipient_org_id FROM items i
        WHERE i.batch_id = $1 AND ${rule.sql} AND i.status = ANY($3::text[]) AND ${inContainer.sql}
        ORDER BY i.serial`,
       [lot.id, actor.orgId, rule.statuses, ...(inContainer.param ? [inContainer.param] : [])],
@@ -254,6 +393,24 @@ export class CustodyService {
         break;
       case 'sold':
         await tx.query(`UPDATE items SET status = 'sold' WHERE id = ANY($1::uuid[])`, [itemIds]);
+        break;
+      case 'shipment_cancelled':
+        // Back to what it was: new goods, unless a partner received the unit before.
+        await tx.query(
+          `UPDATE items i SET pending_recipient_org_id = NULL, status = CASE WHEN EXISTS (
+             SELECT 1 FROM event_items ei JOIN events e ON e.id = ei.event_id
+             WHERE ei.item_id = i.id AND e.type = 'received') THEN 'in_stock' ELSE 'commissioned' END
+           WHERE i.id = ANY($1::uuid[])`,
+          [itemIds],
+        );
+        break;
+      case 'returned':
+        // The next customer can register the unit with its PIN again.
+        await tx.query(
+          `UPDATE items SET status = 'in_stock', claimed_at = NULL, claimed_device_hash = NULL
+           WHERE id = ANY($1::uuid[])`,
+          [itemIds],
+        );
         break;
       case 'packed':
         await tx.query('UPDATE items SET container_id = $2 WHERE id = ANY($1::uuid[])', [

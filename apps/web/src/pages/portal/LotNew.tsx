@@ -129,7 +129,7 @@ export default function LotNew() {
                 />
               )}
             </Field>
-            <Field label="Units" hint="Serialised units in this lot (up to 5,000)">
+            <Field label="Units" hint="Each unit gets its own serial number and signed code">
               {(props) => (
                 <Input
                   {...props}
@@ -201,7 +201,10 @@ export default function LotNew() {
                 />
               )}
             </Field>
-            <Field label="Serial prefix" hint="Serials look like SN000001">
+            <Field
+              label="Serial prefix"
+              hint="Numbers follow on from this product's last lot with the same prefix"
+            >
               {(props) => (
                 <Input
                   {...props}

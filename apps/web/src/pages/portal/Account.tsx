@@ -1,4 +1,5 @@
-import { useMutation } from '@tanstack/react-query';
+import { EMAIL_TOPIC_LABELS, EMAIL_TOPICS, type EmailTopic } from '@authentrace/core';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Download, LogOut, RefreshCw, ShieldCheck, ShieldOff, Smartphone } from 'lucide-react';
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { ChangePasswordForm } from '../../components/ChangePasswordForm';
@@ -7,7 +8,9 @@ import {
   Badge,
   Button,
   Card,
+  Checkbox,
   CopyButton,
+  cx,
   Detail,
   ErrorNotice,
   Field,
@@ -17,7 +20,7 @@ import {
 import { api } from '../../lib/api';
 import { useAuth, useUser } from '../../lib/auth';
 import { formatDateTime } from '../../lib/format';
-import type { MfaSetup, SessionResponse } from '../../lib/types';
+import type { Meta, MfaSetup, SessionResponse, User } from '../../lib/types';
 
 export default function Account() {
   const user = useUser();
@@ -50,6 +53,7 @@ export default function Account() {
         </div>
         <div className="min-w-0 space-y-6">
           <TwoFactorCard />
+          <EmailCard />
           <SessionsCard />
         </div>
       </div>
@@ -383,6 +387,49 @@ function RecoveryCodes({ codes, onDone }: { codes: string[]; onDone: () => void 
 }
 
 // ---------------------------------------------------------------- sessions
+
+function EmailCard() {
+  const user = useUser();
+  const queryClient = useQueryClient();
+  const meta = useQuery({ queryKey: ['meta'], queryFn: () => api<Meta>('/v1/meta'), staleTime: Infinity });
+  const save = useMutation({
+    mutationFn: (emailTopics: EmailTopic[]) =>
+      api<User>('/v1/auth/me', { method: 'PATCH', body: { emailTopics } }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['me'] }),
+  });
+  // What was just ticked, until the profile is read again.
+  const chosen = save.isPending && save.variables ? save.variables : (user.emailTopics ?? []);
+
+  return (
+    <Card
+      title="Email notifications"
+      description={`Sent to ${user.email}, about what your organisation may see.`}
+    >
+      {meta.data && !meta.data.email ? (
+        <p className="text-sm text-slate-600">
+          This platform sends no email yet. The operator can set up a mail server; your choice below is kept.
+        </p>
+      ) : null}
+      <div className={cx('space-y-3', meta.data && !meta.data.email && 'mt-4')}>
+        {EMAIL_TOPICS.map((topic) => (
+          <Checkbox
+            key={topic}
+            label={EMAIL_TOPIC_LABELS[topic].label}
+            hint={EMAIL_TOPIC_LABELS[topic].description}
+            checked={chosen.includes(topic)}
+            disabled={save.isPending}
+            onChange={(event) =>
+              save.mutate(
+                event.target.checked ? [...chosen, topic] : chosen.filter((other) => other !== topic),
+              )
+            }
+          />
+        ))}
+      </div>
+      {save.isError && <ErrorNotice error={save.error} className="mt-4" />}
+    </Card>
+  );
+}
 
 function SessionsCard() {
   const { applySession } = useAuth();

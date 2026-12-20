@@ -1,5 +1,6 @@
-import { Check, Copy, LoaderCircle, TriangleAlert, type LucideIcon } from 'lucide-react';
+import { Check, Copy, LoaderCircle, Search, TriangleAlert, type LucideIcon } from 'lucide-react';
 import {
+  useEffect,
   useId,
   useState,
   type ButtonHTMLAttributes,
@@ -11,7 +12,8 @@ import {
 } from 'react';
 import { Link, type LinkProps } from 'react-router';
 import { twMerge } from 'tailwind-merge';
-import { ApiError } from '../lib/api';
+import { ApiError, download } from '../lib/api';
+import { formatNumber } from '../lib/format';
 
 /** Joins class names; when two utilities conflict (`w-full` then `w-auto`), the later one wins. */
 export function cx(...classes: Array<string | false | null | undefined>): string {
@@ -94,6 +96,37 @@ export function ButtonLink({
       {Icon && <Icon className="size-4" aria-hidden />}
       {children}
     </Link>
+  );
+}
+
+/** Downloads a file the session has access to, and says so when that fails. */
+export function DownloadButton({
+  path,
+  filename,
+  ...props
+}: Omit<ButtonProps, 'onClick' | 'loading'> & { path: string; filename: string }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <span className="inline-flex flex-col items-end gap-1">
+      <Button
+        variant="secondary"
+        {...props}
+        loading={busy}
+        onClick={() => {
+          setBusy(true);
+          setError(null);
+          download(path, filename)
+            .catch((failure: unknown) => setError(errorMessage(failure)))
+            .finally(() => setBusy(false));
+        }}
+      />
+      {error && (
+        <span role="alert" className="max-w-56 text-right text-xs text-rose-700">
+          {error}
+        </span>
+      )}
+    </span>
   );
 }
 
@@ -291,6 +324,67 @@ export function Checkbox({
         {hint && <span className="mt-0.5 block text-xs text-slate-500">{hint}</span>}
       </span>
     </label>
+  );
+}
+
+export function SearchInput({
+  label,
+  className,
+  ...props
+}: InputHTMLAttributes<HTMLInputElement> & { label: string }) {
+  return (
+    <div className={cx('relative min-w-56 flex-1', className)}>
+      <Search
+        className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-slate-400"
+        aria-hidden
+      />
+      <Input
+        type="search"
+        aria-label={label}
+        placeholder={label}
+        maxLength={100}
+        className="pl-9"
+        {...props}
+      />
+    </div>
+  );
+}
+
+/** "26–50 of 312" with buttons. Steps back by itself when the list shrinks below the current page. */
+export function Pager({
+  page,
+  pageSize,
+  total,
+  onPage,
+}: {
+  page: number;
+  pageSize: number;
+  total: number;
+  onPage: (page: number) => void;
+}) {
+  const lastPage = Math.max(0, Math.ceil(total / pageSize) - 1);
+  const beyond = page > lastPage;
+  useEffect(() => {
+    if (beyond) onPage(lastPage);
+  }, [beyond, lastPage, onPage]);
+  if (total === 0 || beyond) return null;
+  return (
+    <div className="flex items-center justify-between border-t border-slate-100 px-4 py-3 text-sm text-slate-600">
+      <span className="tabular-nums">
+        {formatNumber(page * pageSize + 1)}–{formatNumber(Math.min((page + 1) * pageSize, total))} of{' '}
+        {formatNumber(total)}
+      </span>
+      {lastPage > 0 && (
+        <div className="flex gap-2">
+          <Button variant="secondary" size="sm" disabled={page === 0} onClick={() => onPage(page - 1)}>
+            Previous
+          </Button>
+          <Button variant="secondary" size="sm" disabled={page >= lastPage} onClick={() => onPage(page + 1)}>
+            Next
+          </Button>
+        </div>
+      )}
+    </div>
   );
 }
 

@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { ORG_TYPES } from '@authentrace/core';
+import { EMAIL_TOPICS, ORG_TYPES } from '@authentrace/core';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
-import { forbidden, unauthorized } from '../lib/errors.js';
+import { AppError, forbidden, unauthorized } from '../lib/errors.js';
 import { actorOf } from '../plugins/auth.js';
 import type { Services } from '../services/index.js';
 import { PASSWORD_MIN_LENGTH, type SessionGrant } from '../services/users.js';
-import { countryCode, secured } from './schemas.js';
+import { countryCode, displayName, secured } from './schemas.js';
 
 export const password = z
   .string()
@@ -75,6 +75,63 @@ export const authRoutes =
         schema: { tags: ['Auth'], summary: 'The signed-in user', ...secured },
       },
       async (request) => services.users.get(actorOf(request).userId),
+    );
+
+    app.patch(
+      '/v1/auth/me',
+      {
+        onRequest: [app.authenticate],
+        schema: {
+          tags: ['Auth'],
+          summary: 'Choose which platform events you get by email',
+          ...secured,
+          body: z.object({ emailTopics: z.array(z.enum(EMAIL_TOPICS)).max(EMAIL_TOPICS.length) }),
+        },
+      },
+      async (request) => services.users.setEmailTopics(actorOf(request), request.body.emailTopics),
+    );
+
+    app.post(
+      '/v1/auth/password-reset',
+      {
+        config: limited,
+        schema: {
+          tags: ['Auth'],
+          summary: 'Email a link for choosing a new password. The answer is the same for unknown addresses.',
+          body: z.object({ email: z.email() }),
+        },
+      },
+      async (request, reply) => {
+        if (!services.emails.enabled) {
+          throw new AppError(
+            503,
+            'EMAIL_UNAVAILABLE',
+            "This platform sends no email. Ask your organisation's administrator for a temporary password.",
+          );
+        }
+        // Not awaited: how long it takes would tell whether the address has an account.
+        services.users
+          .requestPasswordReset(request.body.email, { ip: request.ip })
+          .catch((error: unknown) => request.log.error({ err: error }, 'Password reset request failed'));
+        reply.code(202);
+        return { accepted: true };
+      },
+    );
+
+    app.post(
+      '/v1/auth/password-reset/confirm',
+      {
+        config: limited,
+        schema: {
+          tags: ['Auth'],
+          summary: 'Choose a new password with an emailed link. Ends every session; sign in afterwards.',
+          body: z.object({ token: z.string().min(1).max(1000), password }),
+        },
+      },
+      async (request, reply) => {
+        await services.users.resetPassword(request.body.token, request.body.password, { ip: request.ip });
+        return reply.code(204).send();
+      },
     );
 
     app.post(
@@ -226,7 +283,7 @@ export const authRoutes =
           summary: 'Onboard a partner organisation with its first admin (platform administrators only)',
           ...secured,
           body: z.object({
-            name: z.string().min(2).max(120),
+            name: displayName(120),
             type: z.enum(ORG_TYPES).exclude(['platform']),
             country: countryCode,
             gs1CompanyPrefix: z
@@ -234,7 +291,7 @@ export const authRoutes =
               .regex(/^\d{6,12}$/)
               .optional(),
             admin: z.object({
-              name: z.string().min(2).max(120),
+              name: displayName(120),
               email: z.email(),
               password,
             }),

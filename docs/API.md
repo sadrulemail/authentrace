@@ -19,7 +19,8 @@ This guide covers the concepts and the common flows.
   { "error": { "code": "FORBIDDEN", "message": "Only the manufacturer can print labels for this lot." } }
   ```
 
-- Lists accept `limit` (1–200, default 50) and `offset`.
+- Lists accept `limit` (1–200, default 50) and `offset`. `/v1/lots` and `/v1/products` return the
+  first 500 without them, and the number of matches in the `X-Total-Count` header.
 - Rate limits per client IP: `POST /v1/verify` (`RATE_LIMIT_VERIFY`, default 30/min), sign-in
   (`RATE_LIMIT_LOGIN`, default 10/min) and `POST /v1/reports` (`RATE_LIMIT_REPORT`, default 5/min).
   Exceeding them returns `429 RATE_LIMITED`.
@@ -41,60 +42,71 @@ This guide covers the concepts and the common flows.
 
 ### Account and team (people only, not API keys)
 
-| Method | Path                           | Purpose                                                                   |
-| ------ | ------------------------------ | ------------------------------------------------------------------------- |
-| POST   | `/v1/auth/login`               | Sign in; returns `{ token, user }`, or `{ mfaRequired: true, challenge }` |
-| POST   | `/v1/auth/login/mfa`           | Second step: the challenge plus an authenticator or recovery code         |
-| GET    | `/v1/auth/me`                  | The signed-in user and organisation                                       |
-| POST   | `/v1/auth/password`            | Change your password; ends your other sessions, returns a new token       |
-| POST   | `/v1/auth/logout`              | Sign out: this token is refused from then on (204)                        |
-| POST   | `/v1/auth/sessions/revoke`     | Sign out everywhere else; returns a new token                             |
-| POST   | `/v1/auth/mfa/setup`           | Start two-factor setup: secret and `otpauth://` URI                       |
-| POST   | `/v1/auth/mfa/enable`          | Confirm with a code; returns one-time recovery codes                      |
-| POST   | `/v1/auth/mfa/disable`         | Turn two-factor sign-in off (password and a current code)                 |
-| POST   | `/v1/auth/mfa/recovery-codes`  | Replace your recovery codes                                               |
-| GET    | `/v1/users`                    | Your organisation's users (administrators)                                |
-| POST   | `/v1/users`                    | Add a user with a temporary password (administrators)                     |
-| PATCH  | `/v1/users/:id`                | Change a user's name or role, or deactivate them (administrators)         |
-| POST   | `/v1/users/:id/reset-password` | Issue a new temporary password (administrators)                           |
-| GET    | `/v1/audit`                    | Security log (administrators)                                             |
-| POST   | `/v1/organizations`            | Onboard an organisation and its first admin (platform admins)             |
+| Method | Path                              | Purpose                                                                   |
+| ------ | --------------------------------- | ------------------------------------------------------------------------- |
+| POST   | `/v1/auth/login`                  | Sign in; returns `{ token, user }`, or `{ mfaRequired: true, challenge }` |
+| POST   | `/v1/auth/login/mfa`              | Second step: the challenge plus an authenticator or recovery code         |
+| POST   | `/v1/auth/password-reset`         | Email a reset link (202 for any address; 503 without a mail server)       |
+| POST   | `/v1/auth/password-reset/confirm` | Choose a new password with the token from the link (204)                  |
+| GET    | `/v1/auth/me`                     | The signed-in user and organisation                                       |
+| POST   | `/v1/auth/password`               | Change your password; ends your other sessions, returns a new token       |
+| POST   | `/v1/auth/logout`                 | Sign out: this token is refused from then on (204)                        |
+| POST   | `/v1/auth/sessions/revoke`        | Sign out everywhere else; returns a new token                             |
+| POST   | `/v1/auth/mfa/setup`              | Start two-factor setup: secret and `otpauth://` URI                       |
+| POST   | `/v1/auth/mfa/enable`             | Confirm with a code; returns one-time recovery codes                      |
+| POST   | `/v1/auth/mfa/disable`            | Turn two-factor sign-in off (password and a current code)                 |
+| POST   | `/v1/auth/mfa/recovery-codes`     | Replace your recovery codes                                               |
+| GET    | `/v1/users`                       | Your organisation's users (administrators)                                |
+| POST   | `/v1/users`                       | Add a user with a temporary password (administrators)                     |
+| PATCH  | `/v1/users/:id`                   | Change a user's name or role, or deactivate them (administrators)         |
+| POST   | `/v1/users/:id/reset-password`    | Issue a new temporary password (administrators)                           |
+| GET    | `/v1/audit`                       | Security log (administrators)                                             |
+| PATCH  | `/v1/auth/me`                     | Choose your email notifications (`emailTopics`)                           |
+| POST   | `/v1/organizations`               | Onboard an organisation and its first admin (platform admins)             |
 
 ### Partners
 
 The **Scope** column is what an [API key](#api-keys) needs; signed-in users need none.
 
-| Method | Path                         | Scope            | Purpose                                                           |
-| ------ | ---------------------------- | ---------------- | ----------------------------------------------------------------- |
-| GET    | `/v1/organizations`          | `read`           | Partner directory                                                 |
-| GET    | `/v1/products`               | `read`           | Products (`category`, `search` filters)                           |
-| POST   | `/v1/products`               | `products:write` | Register a product (manufacturers)                                |
-| GET    | `/v1/products/:id`           | `read`           | One product                                                       |
-| PATCH  | `/v1/products/:id`           | `products:write` | Edit a product's passport and resolver links                      |
-| GET    | `/v1/lots`                   | `read`           | Lots visible to you (`status`, `productId`, `packable` filters)   |
-| POST   | `/v1/lots`                   | `lots:write`     | Register a lot: serialises and signs every unit (manufacturers)   |
-| GET    | `/v1/lots/:id`               | `read`           | Lot detail: custody, status counts, full history with proofs      |
-| GET    | `/v1/lots/:id/items`         | `read`           | Units (`status`, `heldByMe` filters)                              |
-| GET    | `/v1/lots/:id/labels`        | `labels:read`    | Signed QR codes (SVG) and PINs for printing (the manufacturer)    |
-| POST   | `/v1/lots/:id/events`        | `events:write`   | Record shipped, received, stored, inspected, sold, decommissioned |
-| POST   | `/v1/lots/:id/recall`        | `recalls:write`  | Recall a lot (manufacturer or regulator); published on-chain      |
-| GET    | `/v1/lots/:id/integrity`     | `read`           | Ledger audit: hashes, links, signatures, proofs, on-chain roots   |
-| GET    | `/v1/lots/:id/epcis`         | `read`           | GS1 EPCIS 2.0 JSON-LD export                                      |
-| GET    | `/v1/exports/fsma204`        | `read`           | [FSMA 204 sortable spreadsheet](#fsma-204-sortable-spreadsheet)   |
-| GET    | `/v1/containers`             | `read`           | [Cases and pallets](#cases-and-pallets) (`status` filter)         |
-| POST   | `/v1/containers`             | `events:write`   | Pack units into a new case or pallet                              |
-| GET    | `/v1/containers/:id`         | `read`           | Contents and history                                              |
-| GET    | `/v1/containers/sscc/:sscc`  | `read`           | Look a case up by its scanned SSCC                                |
-| GET    | `/v1/containers/:id/label`   | `read`           | Logistic label: SSCC QR code (SVG) and contents                   |
-| POST   | `/v1/containers/:id/ship`    | `events:write`   | Ship a case with everything in it                                 |
-| POST   | `/v1/containers/:id/receive` | `events:write`   | Receive a case shipped to you                                     |
-| POST   | `/v1/containers/:id/unpack`  | `events:write`   | Unpack a case: its units become loose stock                       |
-| GET    | `/v1/reports`                | `read`           | Consumer reports on your products or stock (`status`, `category`) |
-| PATCH  | `/v1/reports/:id`            | `reports:write`  | Change a report's status, with a note                             |
-| GET    | `/v1/stats`                  | `read`           | Dashboard figures                                                 |
-| GET    | `/v1/alerts`                 | `read`           | Flagged scans (`verdict` filter)                                  |
-| GET    | `/v1/anchors`                | `read`           | Anchored Merkle roots and pending event count                     |
-| POST   | `/v1/anchors/run`            | (people only)    | Anchor pending events now                                         |
+| Method | Path                                 | Scope            | Purpose                                                           |
+| ------ | ------------------------------------ | ---------------- | ----------------------------------------------------------------- |
+| GET    | `/v1/organizations`                  | `read`           | Partner directory                                                 |
+| GET    | `/v1/products`                       | `read`           | Products (`category`, `search` filters, paging)                   |
+| POST   | `/v1/products`                       | `products:write` | Register a product (manufacturers)                                |
+| GET    | `/v1/products/:id`                   | `read`           | One product                                                       |
+| PATCH  | `/v1/products/:id`                   | `products:write` | Edit a product's passport and resolver links                      |
+| GET    | `/v1/lots`                           | `read`           | Lots visible to you (`status`, `productId`, `packable`, `search`) |
+| POST   | `/v1/lots`                           | `lots:write`     | Register a lot: serialises and signs every unit (manufacturers)   |
+| GET    | `/v1/lots/:id`                       | `read`           | Lot detail: custody, status counts, full history with proofs      |
+| GET    | `/v1/lots/:id/items`                 | `read`           | Units (`status`, `heldByMe` filters)                              |
+| GET    | `/v1/lots/:id/labels`                | `labels:read`    | Signed QR codes (SVG) and PINs for printing (the manufacturer)    |
+| POST   | `/v1/lots/:id/events`                | `events:write`   | Record one custody event, from `shipped` to `returned`            |
+| POST   | `/v1/lots/:id/recall`                | `recalls:write`  | Recall a lot (manufacturer or regulator); published on-chain      |
+| GET    | `/v1/lots/:id/integrity`             | `read`           | Ledger audit: hashes, links, signatures, proofs, on-chain roots   |
+| GET    | `/v1/lots/:id/epcis`                 | `read`           | GS1 EPCIS 2.0 JSON-LD export                                      |
+| POST   | `/v1/epcis/capture`                  | `events:write`   | [Record the events of an EPCIS 2.0 document](#epcis)              |
+| GET    | `/v1/epcis/events`                   | `read`           | [Query events](#query) as EPCIS 2.0                               |
+| GET    | `/v1/shipments`                      | `read`           | [Shipments](#shipments) on their way (`direction`)                |
+| GET    | `/v1/shipments/:id`                  | `read`           | One shipment with its serial numbers                              |
+| POST   | `/v1/shipments/:id/receive`          | `events:write`   | Receive all of it, or only some `serials`                         |
+| POST   | `/v1/shipments/:id/cancel`           | `events:write`   | Take back what has not arrived, or only some `serials`            |
+| GET    | `/v1/exports/fsma204`                | `read`           | [FSMA 204 sortable spreadsheet](#fsma-204-sortable-spreadsheet)   |
+| GET    | `/v1/containers`                     | `read`           | [Cases and pallets](#cases-and-pallets) (`status` filter)         |
+| POST   | `/v1/containers`                     | `events:write`   | Pack units into a new case or pallet                              |
+| GET    | `/v1/containers/:id`                 | `read`           | Contents and history                                              |
+| GET    | `/v1/containers/sscc/:sscc`          | `read`           | Look a case up by its scanned SSCC                                |
+| GET    | `/v1/containers/:id/label`           | `read`           | Logistic label: SSCC QR code (SVG) and contents                   |
+| POST   | `/v1/containers/:id/ship`            | `events:write`   | Ship a case with everything in it                                 |
+| POST   | `/v1/containers/:id/receive`         | `events:write`   | Receive a case shipped to you                                     |
+| POST   | `/v1/containers/:id/cancel-shipment` | `events:write`   | Take back a case that has not arrived                             |
+| POST   | `/v1/containers/:id/unpack`          | `events:write`   | Unpack a case: its units become loose stock                       |
+| GET    | `/v1/reports`                        | `read`           | Consumer reports on your products or stock (`status`, `category`) |
+| PATCH  | `/v1/reports/:id`                    | `reports:write`  | Change a report's status, with a note                             |
+| GET    | `/v1/stats`                          | `read`           | Dashboard figures                                                 |
+| GET    | `/v1/analytics/scans`                | `read`           | Scans over `days` (30, 90, 365), optionally of one `productId`    |
+| GET    | `/v1/alerts`                         | `read`           | Flagged scans (`verdict` filter)                                  |
+| GET    | `/v1/anchors`                        | `read`           | Anchored Merkle roots and pending event count                     |
+| POST   | `/v1/anchors/run`                    | (people only)    | Anchor pending events now                                         |
 
 ### Integrations (administrators, people only)
 
@@ -177,6 +189,26 @@ const ok =
 Then confirm the root on-chain with `AuthenticityRegistry.isAnchored(root)` or
 `verifyEvent(root, eventHash, proof)`.
 
+## Shipments
+
+A shipment is everything one `shipped` record, or one case, still has in transit. It appears when
+goods are shipped and disappears when the last unit has arrived or was taken back.
+
+```bash
+curl -s "$API/v1/shipments?direction=incoming" -H "authorization: Bearer $TOKEN" \
+  | jq '.shipments[] | {id, from: .from.name, units, overdue}'
+
+# Two of the units are missing: receive the others, and they stay on their way
+curl -s $API/v1/shipments/$SHIPMENT/receive -H "authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' -d '{"serials": ["SN000001", "SN000002"]}'
+```
+
+- `direction` is `incoming`, `outgoing` or `all`. `overdue` is true after `SHIPMENT_OVERDUE_DAYS`.
+- Only the sender can cancel, and only what has not arrived. The goods are then back in its stock.
+- A case is received or cancelled as a whole.
+- A sold unit that a customer brings back is recorded with `POST /v1/lots/:id/events`, type
+  `returned`, by the retailer that sold it. Its serial numbers must be listed.
+
 ## Cases and pallets
 
 A case or pallet is a GS1 logistic unit identified by an **SSCC** (AI 00): an extension digit, the
@@ -216,7 +248,7 @@ order mark, so spreadsheet programs open it directly):
 - Filters: `lotId`, `gtin` (14 digits), `from` and `to` (inclusive dates, UTC). Without `lotId`,
   only products in the `food` category are included.
 - One row per transformation (lot creation), shipping and receiving event of the lots you can see,
-  sorted by traceability lot code and time. The TLC is the GS1 element string `(01){GTIN}(10){lot}`.
+  sorted by traceability lot code and time. Units of a cancelled shipment are left out. The TLC is the GS1 element string `(01){GTIN}(10){lot}`.
 - Columns: TLC, product description, GTIN, lot, CTE, date, time, quantity and unit of measure, event
   location, immediate previous source (receiving), immediate subsequent recipient (shipping), TLC
   source location, reference document type and number (from `invoice`, `billOfLading`/`bol`,
@@ -243,7 +275,8 @@ ERP, WMS or label printer.
 
 ## Webhooks
 
-Endpoints subscribe to `scan.flagged`, `report.created`, `report.updated` and `lot.recalled`. An
+Endpoints subscribe to `scan.flagged`, `report.created`, `report.updated`, `lot.recalled`,
+`shipment.sent` and `shipment.cancelled` (to the receiver) and `shipment.received` (to the sender). An
 organisation receives only what it could see in the portal (a recall, for example, reaches the
 manufacturer and every partner that held or handled the lot). Platform operators and regulators
 receive everything they subscribe to.
@@ -309,7 +342,70 @@ The QR code URLs are also a GS1-conformant resolver for the platform's GTINs:
 
 Manufacturers manage the links per product in the portal (or `PATCH /v1/products/:id`).
 
-## EPCIS export
+## EPCIS
+
+### Capture
+
+`POST /v1/epcis/capture` records events from a partner's own ERP, WMS or track and trace system. The
+body is a GS1 EPCIS 2.0 `EPCISDocument` in JSON-LD (`application/ld+json` or `application/json`), up
+to 500 events and 8 MB. API keys need the `events:write` scope.
+
+```bash
+curl -s $API/v1/epcis/capture -H "authorization: Bearer $KEY" -H 'content-type: application/ld+json' -d "{
+  \"@context\": [\"https://ref.gs1.org/standards/epcis/epcis-context.jsonld\"],
+  \"type\": \"EPCISDocument\", \"schemaVersion\": \"2.0\", \"creationDate\": \"2026-12-20T09:30:00Z\",
+  \"epcisBody\": { \"eventList\": [{
+    \"type\": \"ObjectEvent\", \"action\": \"OBSERVE\", \"bizStep\": \"shipping\",
+    \"eventID\": \"urn:uuid:1f0c1b7e-6d0e-4a53-9f0a-2f6f6f0f7a11\",
+    \"eventTime\": \"2026-12-20T09:15:00Z\", \"eventTimeZoneOffset\": \"+00:00\",
+    \"epcList\": [\"https://id.gs1.org/01/00200001000010/21/SN000001\"],
+    \"destinationList\": [{ \"type\": \"owning_party\", \"destination\": \"urn:authentrace:org:$DIST\" }],
+    \"bizTransactionList\": [{ \"type\": \"po\", \"bizTransaction\": \"PO-4471\" }]
+  }] }
+}"
+```
+
+| `bizStep`                                   | Recorded as                                         |
+| ------------------------------------------- | --------------------------------------------------- |
+| `shipping`, `departing`                     | `shipped` (needs one receiver in `destinationList`) |
+| `receiving`, `arriving`, `accepting`        | `received`                                          |
+| `receiving` with the disposition `returned` | `returned`                                          |
+| `storing`, `stocking`                       | `stored`                                            |
+| `inspecting`                                | `inspected`; the disposition gives pass or fail     |
+| `retail_selling`                            | `sold`                                              |
+| `decommissioning`, `destroying`             | `decommissioned`                                    |
+| `void_shipping`                             | `shipment_cancelled`                                |
+
+- **All or nothing.** Either every event is recorded (`201`, with the ids of the ledger events) or
+  none. Events follow the same custody rules as everywhere else; the error names the event.
+- **Safe to retry.** An `eventID` your organisation sent before is skipped and listed under
+  `duplicates`. Events without an `eventID` cannot be recognised and are recorded again.
+- **EPCs**: units as GS1 Digital Link URIs on any domain (`/01/{gtin}/21/{serial}`, with or without
+  `/10/{lot}`) or `urn:epc:id:sgtin:…`; cases and pallets as `/00/{sscc}` or `urn:epc:id:sscc:…`,
+  which ship, arrive and are cancelled as a whole. One signed event is recorded per lot.
+- **Also kept**: `bizTransactionList` (`po`, `desadv`, `bol`, `inv`), `readPoint`, the highest and
+  lowest temperature in `sensorElementList`, and the place in `authentrace:location`
+  (`{ "name", "country", "lat"?, "lng"? }`).
+- **Not accepted**: lot creation, packing, unpacking and recalls, which have their own endpoints;
+  `quantityList`; and `errorDeclaration`, because the ledger is append-only.
+
+### Query
+
+`GET /v1/epcis/events` returns the events of the lots you may see as an `EPCISQueryDocument`, in the
+order they were recorded. Parameters, all optional:
+
+| Parameter                           | Meaning                                                             |
+| ----------------------------------- | ------------------------------------------------------------------- |
+| `GE_eventTime`, `LT_eventTime`      | When it happened: from, and before                                  |
+| `GE_recordTime`, `LT_recordTime`    | When it was recorded here: from, and before                         |
+| `EQ_bizStep`                        | One or more business steps, separated by `\|`                       |
+| `MATCH_epc`                         | One or more units or cases, as EPC URIs (URL-encoded), by `\|`      |
+| `perPage` (default 50, at most 200) | Page size. A `Link` header with `rel="next"` points to the next one |
+
+The names follow the EPCIS 2.0 query language, but this is a subset: there are no subscriptions (use
+[webhooks](#webhooks)), named queries or other parameters.
+
+### Export of one lot
 
 `GET /v1/lots/:id/epcis` returns an `EPCISDocument` (schema version 2.0) with CBV 2.0 business
 steps and dispositions (`shipping` / `in_transit`, `retail_selling` / `retail_sold`, …), unit EPCs

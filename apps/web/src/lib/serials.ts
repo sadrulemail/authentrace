@@ -37,3 +37,9 @@ export function parseSerials(input: string, limit = 5000): { serials: string[]; 
   }
   return { serials: [...serials] };
 }
+
+/** Up to three serials in full; otherwise the first and the last. */
+export function summariseSerials(serials: string[]): string {
+  if (serials.length <= 3) return serials.join(', ');
+  return `${serials[0]} … ${serials[serials.length - 1]}`;
+}

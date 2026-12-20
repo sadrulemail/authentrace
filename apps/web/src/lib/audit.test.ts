@@ -146,6 +146,7 @@ describe('auditInBrowser', () => {
       manufacturerKey: 'pass',
       hashes: 'pass',
       signatures: 'pass',
+      records: 'pass',
       proofs: 'pass',
       events: 3,
       anchoredEvents: 2,
@@ -194,6 +195,36 @@ describe('auditInBrowser', () => {
     const events = journey(2);
     events[0]!.anchor = { ...events[0]!.anchor!, merkleRoot: `0x${'11'.repeat(32)}` };
     expect(auditInBrowser(result(events), genuineSignature).proofs).toBe('fail');
+  });
+
+  it('detects genuine records of another unit', () => {
+    const answer = result(journey(2));
+    answer.code = { ...answer.code, serial: 'SN000002' };
+    const audit = auditInBrowser(answer, signItemCode(GTIN, LOT, 'SN000002', maker.keys.secretKey));
+    expect(audit).toMatchObject({ codeSignature: 'pass', hashes: 'pass', signatures: 'pass' });
+    expect(audit.records).toBe('fail');
+  });
+
+  it('detects a record shown with other values than the signed ones', () => {
+    const shown = (change: (event: LedgerEvent) => void) => {
+      const events = journey(2);
+      change(events[2]!);
+      return auditInBrowser(result(events), genuineSignature).records;
+    };
+    expect(shown((event) => (event.type = 'sold'))).toBe('fail');
+    expect(shown((event) => (event.data = { temperatureC: 4 }))).toBe('fail');
+    expect(shown((event) => (event.occurredAt = '2026-11-09T00:00:00.000Z'))).toBe('fail');
+    expect(shown((event) => (event.actor = { ...event.actor, id: 'org-other' }))).toBe('fail');
+    expect(shown((event) => (event.location = { name: 'Elsewhere', country: 'BD' }))).toBe('fail');
+    expect(shown((event) => (event.actor = { ...event.actor, name: 'Renamed since' }))).toBe('pass');
+  });
+
+  it('does not skip an anchored record that arrives without its proof', () => {
+    const events = journey(2);
+    events[1]!.merkleProof = null;
+    const audit = auditInBrowser(result(events), genuineSignature);
+    expect(audit.proofs).toBe('fail');
+    expect(audit.anchoredEvents).toBe(2);
   });
 
   it('skips the checks that do not apply', () => {

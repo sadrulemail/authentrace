@@ -12,7 +12,7 @@ import type { Actor } from '../domain.js';
 import type { KeyVault } from '../lib/crypto.js';
 import { AppError, forbidden, notFound } from '../lib/errors.js';
 import { iso, normalizeCountry, reportVisibility } from './util.js';
-import type { WebhookService } from './webhooks.js';
+import type { Notifier } from './notifier.js';
 
 export interface ReportInput {
   gtin: string;
@@ -126,7 +126,7 @@ export class ReportService {
   constructor(
     private readonly db: Database,
     private readonly vault: KeyVault,
-    private readonly webhooks: WebhookService,
+    private readonly notifier: Notifier,
   ) {}
 
   async submit(
@@ -222,7 +222,7 @@ export class ReportService {
             ],
           );
           const created = rows[0]!;
-          await this.webhooks.publish(
+          await this.notifier.publish(
             tx,
             {
               type: 'report.created',
@@ -331,7 +331,7 @@ export class ReportService {
       );
       const { rows: updated } = await tx.query<ReportRow>(`${SELECT_REPORTS} WHERE r.id = $1`, [id]);
       const current = updated[0]!;
-      await this.webhooks.publish(
+      await this.notifier.publish(
         tx,
         {
           type: 'report.updated',

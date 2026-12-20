@@ -120,6 +120,55 @@ describe('FSMA 204 sortable spreadsheet', () => {
     expect([...times].sort()).toEqual(times);
   });
 
+  it('leaves out units whose shipment was cancelled: they never moved', async () => {
+    const made = await t.request('POST', '/v1/lots', {
+      token: token.riverstone,
+      body: {
+        productId: (
+          await t.db.query<{ product_id: string }>('SELECT product_id FROM batches WHERE id = $1', [
+            lotId['NPC-2611A'],
+          ])
+        ).rows[0]!.product_id,
+        lot: 'FSMA-CANCEL',
+        quantity: 3,
+        manufacturedOn: '2026-01-10',
+        expiresOn: '2030-01-10',
+        facility: 'Savar plant',
+        originCountry: 'BD',
+        serialPrefix: 'FC-',
+      },
+    });
+    expect(made.status).toBe(201);
+    const { rows: partner } = await t.db.query<{ id: string }>(
+      "SELECT id FROM organizations WHERE name LIKE 'Delta Pharma%'",
+    );
+    const record = async (type: string, serials: string[]) =>
+      expect(
+        (
+          await t.request('POST', `/v1/lots/${made.body.id}/events`, {
+            token: token.riverstone,
+            body: { type, serials, ...(type === 'shipped' ? { recipientOrgId: partner[0]!.id } : {}) },
+          })
+        ).status,
+      ).toBe(201);
+    const shipped = async () =>
+      (await exportCsv('riverstone', `?lotId=${made.body.id}`)).rows
+        .filter((row) => row[column('Critical Tracking Event')] === 'Shipping')
+        .map((row) => row[column('Quantity')]);
+
+    const [one, two, three] = ['FC-000001', 'FC-000002', 'FC-000003'] as const;
+    await record('shipped', [one, two, three]);
+    await record('shipment_cancelled', [one]);
+    expect(await shipped()).toEqual(['2']);
+    await record('shipment_cancelled', [two, three]);
+    expect(await shipped()).toEqual([]);
+    // Shipped again for real: only the cancelled shipment stays out.
+    await record('shipped', [one]);
+    expect(await shipped()).toEqual(['1']);
+    const { response, rows } = await exportCsv('riverstone', `?lotId=${made.body.id}`);
+    expect(response.headers['x-row-count']).toBe(String(rows.length - 1));
+  });
+
   it('filters by date range and validates its query', async () => {
     expect((await exportCsv('harvest', '?from=2099-01-01')).rows).toHaveLength(1);
     expect((await exportCsv('harvest', '?to=2000-01-01')).rows).toHaveLength(1);

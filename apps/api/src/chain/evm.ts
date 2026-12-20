@@ -1,6 +1,7 @@
 import type { Hex } from '@authentrace/core';
 import { createPublicClient, createWalletClient, defineChain, http, type Address } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
+import { serialQueue } from '../lib/serial-queue.js';
 import type { SettingsStore } from '../lib/settings.js';
 import { registryAbi, registryBytecode } from './registry-artifact.js';
 import type { ChainGateway, ChainReceipt } from './types.js';
@@ -101,6 +102,10 @@ export async function createEvmChain(options: EvmChainOptions): Promise<ChainGat
   const isAnchored = (root: Hex) =>
     publicClient.readContract({ address, abi: registryAbi, functionName: 'isAnchored', args: [root] });
 
+  // Anchoring and recalls share one account. Sent at the same time they would take the same nonce
+  // and one of them would be refused, so each transaction waits for the one before it.
+  const inTurn = serialQueue();
+
   return {
     info: {
       mode: 'evm',
@@ -109,37 +114,41 @@ export async function createEvmChain(options: EvmChainOptions): Promise<ChainGat
       contractAddress: address.toLowerCase() as Hex,
       explorerUrl: options.explorerUrl ?? null,
     },
-    async anchorRoot(root, eventCount, metadataUri) {
-      const hash = await walletClient.writeContract({
-        address,
-        abi: registryAbi,
-        functionName: 'anchor',
-        args: [root, eventCount, metadataUri],
-      });
-      return confirm(hash);
-    },
+    anchorRoot: (root, eventCount, metadataUri) =>
+      inTurn(async () =>
+        confirm(
+          await walletClient.writeContract({
+            address,
+            abi: registryAbi,
+            functionName: 'anchor',
+            args: [root, eventCount, metadataUri],
+          }),
+        ),
+      ),
     async findAnchor(root) {
       return (await isAnchored(root)) ? findLog('RootAnchored', root) : null;
     },
     isAnchored,
-    async publishRecall(lotKey, reason) {
-      const recalled = await publicClient.readContract({
-        address,
-        abi: registryAbi,
-        functionName: 'isRecalled',
-        args: [lotKey],
-      });
-      if (recalled) {
-        const existing = await findLog('LotRecalled', lotKey);
-        if (existing) return existing;
-      }
-      const hash = await walletClient.writeContract({
-        address,
-        abi: registryAbi,
-        functionName: 'recall',
-        args: [lotKey, reason],
-      });
-      return confirm(hash);
-    },
+    publishRecall: (lotKey, reason) =>
+      inTurn(async () => {
+        const recalled = await publicClient.readContract({
+          address,
+          abi: registryAbi,
+          functionName: 'isRecalled',
+          args: [lotKey],
+        });
+        if (recalled) {
+          const existing = await findLog('LotRecalled', lotKey);
+          if (existing) return existing;
+        }
+        return confirm(
+          await walletClient.writeContract({
+            address,
+            abi: registryAbi,
+            functionName: 'recall',
+            args: [lotKey, reason],
+          }),
+        );
+      }),
   };
 }

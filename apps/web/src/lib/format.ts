@@ -27,6 +27,15 @@ export function formatDateTime(value: string | null | undefined, lang: Lang = 'e
   }).format(date);
 }
 
+/** "3 Dec", for a calendar date (YYYY-MM-DD) whose year is clear from the context. */
+export function shortDate(day: string): string {
+  return new Date(`${day}T00:00:00Z`).toLocaleDateString('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    timeZone: 'UTC',
+  });
+}
+
 export function formatNumber(value: number, lang: Lang = 'en'): string {
   return new Intl.NumberFormat(LOCALES[lang]).format(value);
 }
@@ -75,8 +84,21 @@ export function plural(count: number, singular: string, pluralForm = `${singular
   return `${formatNumber(count)} ${count === 1 ? singular : pluralForm}`;
 }
 
+/** Event data keys that hold temperatures. One event with several readings keeps the lowest too. */
+export const TEMPERATURE_KEYS: readonly string[] = ['temperatureC', 'temperatureMinC'];
+
+/** Temperatures recorded with an event, lowest first. */
+export function temperatureReadings(data: Record<string, unknown>): number[] {
+  return TEMPERATURE_KEYS.flatMap((key) => (typeof data[key] === 'number' ? [data[key]] : [])).sort(
+    (a, b) => a - b,
+  );
+}
+
+const ABBREVIATIONS = ['sscc', 'asn'];
+
 /** camelCase / snake_case attribute key to a readable label: storageMaxC → "Storage max C". */
 export function humanize(key: string): string {
+  if (ABBREVIATIONS.includes(key)) return key.toUpperCase();
   const words = key
     .replace(/_/g, ' ')
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')

@@ -23,6 +23,7 @@ import {
   PackagePlus,
   PackageX,
   Pill,
+  RotateCcw,
   Shirt,
   ShieldAlert,
   ShieldCheck,
@@ -32,6 +33,7 @@ import {
   Store,
   Truck,
   TriangleAlert,
+  Undo2,
   Warehouse,
   type LucideIcon,
 } from 'lucide-react';
@@ -69,6 +71,8 @@ export const EVENT_ICON: Record<EventType, LucideIcon> = {
   recalled: Siren,
   packed: PackagePlus,
   unpacked: PackageOpen,
+  shipment_cancelled: Undo2,
+  returned: RotateCcw,
 };
 
 export const CATEGORY_STYLE: Record<ProductCategory, { icon: LucideIcon; label: string }> = {

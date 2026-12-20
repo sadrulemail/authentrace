@@ -1,11 +1,14 @@
+import type { OrgType } from '@authentrace/core';
+import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft, LogIn, ShieldCheck } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router';
 import { ORG_STYLE } from '../components/domain';
 import { Logo } from '../components/Logo';
 import { Button, ErrorNotice, Field, Input } from '../components/ui';
+import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import type { OrgType } from '@authentrace/core';
+import type { Meta } from '../lib/types';
 
 /** Accounts created by the demo seed (SEED_DEMO_DATA=true). Shown in development or when VITE_DEMO_ACCOUNTS=true. */
 const DEMO_PASSWORD = 'Demo#2026';
@@ -33,6 +36,8 @@ export default function Login() {
   const [code, setCode] = useState('');
   const [error, setError] = useState<unknown>(null);
   const [pending, setPending] = useState(false);
+  // Without a mail server there is no password link to ask for.
+  const meta = useQuery({ queryKey: ['meta'], queryFn: () => api<Meta>('/v1/meta'), staleTime: Infinity });
 
   if (user) return <Navigate to={next} replace />;
 
@@ -159,6 +164,14 @@ export default function Login() {
                 <Button type="submit" className="w-full" loading={pending} icon={LogIn}>
                   Sign in
                 </Button>
+                {meta.data?.email && (
+                  <Link
+                    to="/forgot-password"
+                    className="block text-center text-sm text-slate-500 hover:text-slate-900"
+                  >
+                    Forgot your password?
+                  </Link>
+                )}
               </form>
             </>
           )}

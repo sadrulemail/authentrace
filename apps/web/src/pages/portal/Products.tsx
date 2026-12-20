@@ -1,6 +1,6 @@
 import { gtinCheckDigit, isValidGtin, PRODUCT_CATEGORIES, type ProductCategory } from '@authentrace/core';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Boxes, FileJson, Package, Pencil, Plus, Search } from 'lucide-react';
+import { Boxes, FileJson, Package, Pencil, Plus } from 'lucide-react';
 import { useDeferredValue, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import { AttributesEditor, rowsToAttributes, type AttributeRow } from '../../components/AttributesEditor';
@@ -21,15 +21,19 @@ import {
   Field,
   Input,
   PageHeader,
+  Pager,
+  SearchInput,
   Select,
   Spinner,
   Textarea,
 } from '../../components/ui';
-import { api, query } from '../../lib/api';
+import { api, apiPage, query } from '../../lib/api';
 import { useUser } from '../../lib/auth';
 import { dppField, DPP_TEMPLATES, toAttributes } from '../../lib/dpp';
 import { formatDate, plural } from '../../lib/format';
 import type { Product } from '../../lib/types';
+
+const PAGE_SIZE = 50;
 
 export default function Products() {
   const user = useUser();
@@ -37,13 +41,17 @@ export default function Products() {
   const canCreate = isManufacturer && user.role !== 'viewer';
   const [category, setCategory] = useState<ProductCategory | ''>('');
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState(0);
   const deferredSearch = useDeferredValue(search.trim());
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<Product | null>(null);
 
   const products = useQuery({
-    queryKey: ['products', category, deferredSearch],
-    queryFn: () => api<Product[]>(`/v1/products${query({ category, search: deferredSearch })}`),
+    queryKey: ['products', category, deferredSearch, page],
+    queryFn: () =>
+      apiPage<Product>(
+        `/v1/products${query({ category, search: deferredSearch, limit: PAGE_SIZE, offset: page * PAGE_SIZE })}`,
+      ),
     placeholderData: keepPreviousData,
   });
 
@@ -81,23 +89,21 @@ export default function Products() {
 
       <Card padded={false}>
         <div className="flex flex-wrap gap-3 border-b border-slate-100 p-4">
-          <div className="relative min-w-56 flex-1">
-            <Search
-              className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-slate-400"
-              aria-hidden
-            />
-            <Input
-              aria-label="Search products"
-              placeholder="Search by name or GTIN"
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              className="pl-9"
-            />
-          </div>
+          <SearchInput
+            label="Search by name or GTIN"
+            value={search}
+            onChange={(event) => {
+              setSearch(event.target.value);
+              setPage(0);
+            }}
+          />
           <Select
             aria-label="Category"
             value={category}
-            onChange={(event) => setCategory(event.target.value as ProductCategory | '')}
+            onChange={(event) => {
+              setCategory(event.target.value as ProductCategory | '');
+              setPage(0);
+            }}
             className="w-auto"
           >
             <option value="">All categories</option>
@@ -113,7 +119,7 @@ export default function Products() {
           <Spinner className="py-16" />
         ) : products.isError ? (
           <ErrorNotice error={products.error} className="m-4" />
-        ) : products.data.length === 0 ? (
+        ) : products.data.total === 0 ? (
           <EmptyState icon={Package} title="No products found">
             {canCreate ? 'Register your first product to start issuing signed codes.' : 'Try another search.'}
           </EmptyState>
@@ -136,7 +142,7 @@ export default function Products() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {products.data.map((product) => {
+                {products.data.items.map((product) => {
                   const Icon = CATEGORY_STYLE[product.category].icon;
                   return (
                     <tr key={product.id} className="align-top">
@@ -207,6 +213,9 @@ export default function Products() {
               </tbody>
             </table>
           </div>
+        )}
+        {products.data && (
+          <Pager page={page} pageSize={PAGE_SIZE} total={products.data.total} onPage={setPage} />
         )}
       </Card>
     </>

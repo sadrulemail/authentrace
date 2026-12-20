@@ -4,7 +4,7 @@ import { USER_ROLES } from '../domain.js';
 import { actorOf } from '../plugins/auth.js';
 import type { Services } from '../services/index.js';
 import { password } from './auth.js';
-import { idParams, pagination, secured } from './schemas.js';
+import { displayName, idParams, pagination, secured } from './schemas.js';
 
 const role = z.enum(USER_ROLES);
 
@@ -35,7 +35,7 @@ export const teamRoutes =
           summary: 'Add a user with a temporary password they must change at first sign-in (administrators)',
           ...secured,
           body: z.object({
-            name: z.string().min(2).max(120),
+            name: displayName(120),
             email: z.email(),
             role,
             password,
@@ -59,7 +59,7 @@ export const teamRoutes =
           ...secured,
           params: idParams,
           body: z
-            .object({ name: z.string().min(2).max(120), role, active: z.boolean() })
+            .object({ name: displayName(120), role, active: z.boolean() })
             .partial()
             .refine((patch) => Object.keys(patch).length > 0, 'nothing to change'),
         },

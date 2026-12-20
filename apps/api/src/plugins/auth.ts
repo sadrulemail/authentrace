@@ -115,8 +115,8 @@ export const authPlugin = fp<AuthPluginOptions>(async (app, options) => {
 });
 
 export function actorOf(request: FastifyRequest): Actor {
-  const { sub, org, orgType, role } = request.user;
-  return { userId: sub, orgId: org, orgType, role };
+  const { sub, org, orgType, role, apiKey } = request.user;
+  return { userId: sub, orgId: org, orgType, role, ...(apiKey ? { viaApiKey: true } : {}) };
 }
 
 export function requireOrgType(actor: Actor, ...types: OrgType[]): void {

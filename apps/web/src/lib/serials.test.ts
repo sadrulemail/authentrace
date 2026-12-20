@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseSerials } from './serials';
+import { parseSerials, summariseSerials } from './serials';
 
 describe('parseSerials', () => {
   it('returns nothing for empty input, which means "all eligible units"', () => {
@@ -44,5 +44,12 @@ describe('parseSerials', () => {
   it('enforces the per-event limit', () => {
     expect(parseSerials('SN000001..SN000011', 10).error).toMatch(/At most 10/);
     expect(parseSerials('SN000001..SN000010', 10).serials).toHaveLength(10);
+  });
+});
+
+describe('summariseSerials', () => {
+  it('lists up to three serial numbers and shortens longer lists', () => {
+    expect(summariseSerials(['A', 'B', 'C'])).toBe('A, B, C');
+    expect(summariseSerials(['A', 'B', 'C', 'D'])).toBe('A … D');
   });
 });

@@ -42,6 +42,8 @@ export const EVENT_TYPES = [
   'recalled',
   'packed',
   'unpacked',
+  'shipment_cancelled',
+  'returned',
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
@@ -126,6 +128,20 @@ export const EVENT_TYPE_INFO: Record<EventType, EventTypeInfo> = {
     description: 'Units taken out of their case or pallet.',
     allowedOrgTypes: CUSTODIANS,
     recordable: false,
+    requiresRecipient: false,
+  },
+  shipment_cancelled: {
+    label: 'Shipment cancelled',
+    description: 'Units on their way that never left or came back: the sender holds them again.',
+    allowedOrgTypes: CUSTODIANS,
+    recordable: true,
+    requiresRecipient: false,
+  },
+  returned: {
+    label: 'Returned by customer',
+    description: 'A sold unit taken back by the shop that sold it. Its one-time PIN can be used again.',
+    allowedOrgTypes: ['retailer'],
+    recordable: true,
     requiresRecipient: false,
   },
 };

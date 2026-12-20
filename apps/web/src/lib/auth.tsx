@@ -25,6 +25,9 @@ interface Auth {
   signedOut: boolean;
 }
 
+/** Browsers keep timer delays in 32 bits (about 25 days): a longer one would fire at once. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
 const STORAGE_KEY = 'authentrace.session';
 const AuthContext = createContext<Auth | null>(null);
 
@@ -95,7 +98,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Sign out when the token expires while the tab is open.
   useEffect(() => {
     if (!session) return;
-    const timer = setTimeout(expire, Math.max(session.expiresAt - Date.now(), 0));
+    let timer: ReturnType<typeof setTimeout>;
+    const wait = () => {
+      const left = session.expiresAt - Date.now();
+      timer = left > MAX_TIMER_MS ? setTimeout(wait, MAX_TIMER_MS) : setTimeout(expire, Math.max(left, 0));
+    };
+    wait();
     return () => clearTimeout(timer);
   }, [session, expire]);
 

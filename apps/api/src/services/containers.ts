@@ -65,7 +65,7 @@ const SELECT_CONTAINERS = `
   LEFT JOIN organizations pr ON pr.id = c.pending_recipient_org_id`;
 
 /** Events written by the case workflow; they carry the SSCC in `payload.data.sscc`. */
-const CASE_EVENTS: readonly EventType[] = ['packed', 'shipped', 'received', 'unpacked'];
+const CASE_EVENTS: readonly EventType[] = ['packed', 'shipped', 'shipment_cancelled', 'received', 'unpacked'];
 
 /**
  * SQL condition limiting cases (`c`) to those the actor may see: platform operators and
@@ -129,6 +129,7 @@ export class ContainerService {
       permissions: {
         ship: canWrite && holds && row.unit_count > 0,
         receive: canWrite && row.status === 'in_transit' && row.pending_id === actor.orgId,
+        cancelShipment: canWrite && row.status === 'in_transit' && row.custodian_id === actor.orgId,
         unpack: canWrite && holds && row.unit_count > 0,
       },
     };
@@ -165,6 +166,12 @@ export class ContainerService {
 
   async get(actor: Actor, id: string) {
     return this.detail(actor, await this.row(actor, 'c.id = $1', id));
+  }
+
+  /** A case the actor may see and the lots in it, inside the caller's transaction. */
+  async contentsBySscc(tx: Queryable, actor: Actor, sscc: string): Promise<{ id: string; lotIds: string[] }> {
+    const { id } = await this.row(actor, 'c.sscc = $1', sscc, tx);
+    return { id, lotIds: await this.lotsOf(tx, id) };
   }
 
   async getBySscc(actor: Actor, sscc: string) {
@@ -337,67 +344,141 @@ export class ContainerService {
 
   /** Ships a case the actor holds, with everything in it, to a partner. */
   async ship(actor: Actor, id: string, input: MoveInput & { recipientOrgId: string }) {
+    await this.db.transaction((tx) => this.shipIn(tx, actor, id, input));
+    return this.get(actor, id);
+  }
+
+  /** `ship` inside the caller's transaction. Returns the ids of the events it appended. */
+  async shipIn(
+    tx: Queryable,
+    actor: Actor,
+    id: string,
+    input: MoveInput & { recipientOrgId: string | undefined },
+  ): Promise<string[]> {
     this.custody.assertMayRecord(actor, 'shipped');
     const occurredAt = this.custody.eventTime(input.occurredAt);
-    await this.db.transaction(async (tx) => {
-      const recipient = await this.custody.resolveRecipient(tx, actor, input.recipientOrgId);
-      const { container, lotIds } = await this.lock(tx, actor, id);
-      this.assertHeld(actor, container, 'ship');
-      if (lotIds.length === 0) throw unprocessable('This case is empty.');
-      for (const lotId of lotIds) {
-        await this.custody.recordIn(
-          tx,
-          actor,
-          lotId,
-          {
-            type: 'shipped',
-            occurredAt,
-            location: input.location,
-            data: { ...input.data, sscc: container.sscc },
-          },
-          { containerId: id, recipient: { id: recipient.id, name: recipient.name } },
-        );
-      }
-      await tx.query(
-        `UPDATE containers SET status = 'in_transit', pending_recipient_org_id = $2, updated_at = now()
-         WHERE id = $1`,
-        [id, recipient.id],
-      );
+    const recipient = await this.custody.resolveRecipient(tx, actor, input.recipientOrgId);
+    const { container, lotIds } = await this.lock(tx, actor, id);
+    this.assertHeld(actor, container, 'ship');
+    if (lotIds.length === 0) throw unprocessable('This case is empty.');
+    const lots = await this.recordForAll(tx, actor, id, 'shipped', container, lotIds, {
+      ...input,
+      occurredAt,
+      recipient: { id: recipient.id, name: recipient.name },
     });
+    await tx.query(
+      `UPDATE containers SET status = 'in_transit', pending_recipient_org_id = $2, updated_at = now()
+         WHERE id = $1`,
+      [id, recipient.id],
+    );
+    await this.custody.announce(tx, 'shipment.sent', {
+      from: actor.orgId,
+      to: recipient.id,
+      lots,
+      occurredAt,
+      data: input.data,
+      container: { id, sscc: container.sscc, kind: container.kind },
+    });
+    return lots.map((lot) => lot.eventId);
+  }
+
+  /** Appends one event per lot in the case. Returns each event and how many units it covers. */
+  private async recordForAll(
+    tx: Queryable,
+    actor: Actor,
+    containerId: string,
+    type: EventType,
+    container: { sscc: string },
+    lotIds: string[],
+    input: MoveInput & { occurredAt: string; recipient?: { id: string; name: string } },
+  ): Promise<Array<{ lotId: string; units: number; eventId: string }>> {
+    const lots: Array<{ lotId: string; units: number; eventId: string }> = [];
+    for (const lotId of lotIds) {
+      const { eventId, items } = await this.custody.recordIn(
+        tx,
+        actor,
+        lotId,
+        {
+          type,
+          occurredAt: input.occurredAt,
+          location: input.location,
+          data: { ...input.data, sscc: container.sscc },
+        },
+        { containerId, recipient: input.recipient ?? null },
+      );
+      lots.push({ lotId, units: items.length, eventId });
+    }
+    return lots;
+  }
+
+  /** Takes back a case that is on its way: it never left, or came back. The sender holds it again. */
+  async cancelShipment(actor: Actor, id: string, input: MoveInput) {
+    await this.db.transaction((tx) => this.cancelShipmentIn(tx, actor, id, input));
     return this.get(actor, id);
+  }
+
+  /** `cancelShipment` inside the caller's transaction. Returns the ids of the events it appended. */
+  async cancelShipmentIn(tx: Queryable, actor: Actor, id: string, input: MoveInput): Promise<string[]> {
+    this.custody.assertMayRecord(actor, 'shipment_cancelled');
+    const occurredAt = this.custody.eventTime(input.occurredAt);
+    const { container, lotIds } = await this.lock(tx, actor, id);
+    const recipientId = container.pending_recipient_org_id;
+    if (container.status !== 'in_transit' || container.custodian_org_id !== actor.orgId || !recipientId) {
+      throw unprocessable('Your organisation has not sent this case, or it has already arrived.');
+    }
+    const lots = await this.recordForAll(tx, actor, id, 'shipment_cancelled', container, lotIds, {
+      ...input,
+      occurredAt,
+    });
+    await tx.query(
+      `UPDATE containers SET status = 'in_stock', pending_recipient_org_id = NULL, updated_at = now()
+         WHERE id = $1`,
+      [id],
+    );
+    await this.custody.announce(tx, 'shipment.cancelled', {
+      from: actor.orgId,
+      to: recipientId,
+      lots,
+      occurredAt,
+      data: input.data,
+      container: { id, sscc: container.sscc, kind: container.kind },
+    });
+    return lots.map((lot) => lot.eventId);
   }
 
   /** Receives a case shipped to the actor's organisation; custody of its units passes with it. */
   async receive(actor: Actor, id: string, input: MoveInput) {
+    await this.db.transaction((tx) => this.receiveIn(tx, actor, id, input));
+    return this.get(actor, id);
+  }
+
+  /** `receive` inside the caller's transaction. Returns the ids of the events it appended. */
+  async receiveIn(tx: Queryable, actor: Actor, id: string, input: MoveInput): Promise<string[]> {
     this.custody.assertMayRecord(actor, 'received');
     const occurredAt = this.custody.eventTime(input.occurredAt);
-    await this.db.transaction(async (tx) => {
-      const { container, lotIds } = await this.lock(tx, actor, id);
-      if (container.status !== 'in_transit' || container.pending_recipient_org_id !== actor.orgId) {
-        throw unprocessable('This case is not in transit to your organisation.');
-      }
-      for (const lotId of lotIds) {
-        await this.custody.recordIn(
-          tx,
-          actor,
-          lotId,
-          {
-            type: 'received',
-            occurredAt,
-            location: input.location,
-            data: { ...input.data, sscc: container.sscc },
-          },
-          { containerId: id },
-        );
-      }
-      await tx.query(
-        `UPDATE containers SET status = 'in_stock', custodian_org_id = $2, pending_recipient_org_id = NULL,
+    const { container, lotIds } = await this.lock(tx, actor, id);
+    if (container.status !== 'in_transit' || container.pending_recipient_org_id !== actor.orgId) {
+      throw unprocessable('This case is not in transit to your organisation.');
+    }
+    const lots = await this.recordForAll(tx, actor, id, 'received', container, lotIds, {
+      ...input,
+      occurredAt,
+    });
+    await tx.query(
+      `UPDATE containers SET status = 'in_stock', custodian_org_id = $2, pending_recipient_org_id = NULL,
                 updated_at = now()
          WHERE id = $1`,
-        [id, actor.orgId],
-      );
+      [id, actor.orgId],
+    );
+    await this.custody.announce(tx, 'shipment.received', {
+      from: container.custodian_org_id,
+      to: actor.orgId,
+      lots,
+      occurredAt,
+      data: input.data,
+      container: { id, sscc: container.sscc, kind: container.kind },
     });
-    return this.get(actor, id);
+    return lots.map((lot) => lot.eventId);
   }
 
   /** Unpacks a case the actor holds: its units become loose stock again and the SSCC is closed. */
@@ -407,20 +488,7 @@ export class ContainerService {
     await this.db.transaction(async (tx) => {
       const { container, lotIds } = await this.lock(tx, actor, id);
       this.assertHeld(actor, container, 'unpack');
-      for (const lotId of lotIds) {
-        await this.custody.recordIn(
-          tx,
-          actor,
-          lotId,
-          {
-            type: 'unpacked',
-            occurredAt,
-            location: input.location,
-            data: { ...input.data, sscc: container.sscc },
-          },
-          { containerId: id },
-        );
-      }
+      await this.recordForAll(tx, actor, id, 'unpacked', container, lotIds, { ...input, occurredAt });
       await tx.query(
         `UPDATE containers SET status = 'unpacked', unpacked_at = now(), updated_at = now() WHERE id = $1`,
         [id],

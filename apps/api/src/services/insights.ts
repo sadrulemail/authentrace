@@ -4,11 +4,24 @@ import {
   VERDICTS,
   type EventType,
   type ItemStatus,
+  type ReasonCode,
   type Verdict,
 } from '@authentrace/core';
 import type { Queryable } from '../db/client.js';
 import type { Actor } from '../domain.js';
 import { iso, lotVisibility, reportVisibility, scanVisibility } from './util.js';
+
+const DAY_MS = 86_400_000;
+/** How many countries and products the analytics list. */
+const TOP = 10;
+
+export const ANALYTICS_PERIODS = [30, 90, 365] as const;
+export type AnalyticsPeriod = (typeof ANALYTICS_PERIODS)[number];
+
+interface ScanCounts {
+  total: number;
+  flagged: number;
+}
 
 export interface AlertView {
   id: string;
@@ -28,7 +41,7 @@ export interface AlertView {
   scannedAt: string;
 }
 
-/** Dashboard figures and counterfeit alerts, each scoped to what the caller's organisation may see. */
+/** Dashboard figures, scan analytics and counterfeit alerts, scoped to what the caller's organisation may see. */
 export class InsightService {
   constructor(private readonly db: Queryable) {}
 
@@ -85,6 +98,85 @@ export class InsightService {
         device: row.device,
         scannedAt: iso(row.created_at),
       })),
+    };
+  }
+
+  /**
+   * Consumer scans over a period: how many, when, where, of which products and why they were
+   * flagged, next to the same length of time before it. Days and weeks (Monday to Sunday) are in UTC.
+   */
+  async scanAnalytics(actor: Actor, query: { days: AnalyticsPeriod; productId?: string | undefined }) {
+    const weekly = query.days > 90;
+    const stepDays = weekly ? 7 : 1;
+    const steps = weekly ? Math.ceil(query.days / 7) : query.days;
+    const now = new Date();
+    const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+    const lastStep = weekly ? today - ((now.getUTCDay() + 6) % 7) * DAY_MS : today;
+    const from = lastStep - (steps - 1) * stepDays * DAY_MS;
+    const before = from - (now.getTime() - from);
+
+    const scope = `${scanVisibility(actor, '$1')}
+      AND ($2::uuid IS NULL OR s.gtin = (SELECT gtin FROM products WHERE id = $2::uuid))`;
+    const during = `${scope} AND s.created_at >= $3::timestamptz AND s.created_at < $4::timestamptz`;
+    const counts = `count(*)::int AS total,
+      count(*) FILTER (WHERE s.verdict IN ('suspicious', 'counterfeit'))::int AS flagged`;
+    const who = [actor.orgId, query.productId ?? null];
+    const params = [...who, new Date(from).toISOString(), now.toISOString()];
+
+    const [totals, previous, series, countries, products, reasons] = await Promise.all([
+      this.db.query<ScanCounts & { devices: number; countries: number; units: number }>(
+        `SELECT ${counts}, count(DISTINCT s.device_hash)::int AS devices,
+                count(DISTINCT s.country)::int AS countries, count(DISTINCT s.item_id)::int AS units
+         FROM scans s WHERE ${during}`,
+        params,
+      ),
+      this.db.query<ScanCounts>(`SELECT ${counts} FROM scans s WHERE ${during}`, [
+        ...who,
+        new Date(before).toISOString(),
+        new Date(from).toISOString(),
+      ]),
+      this.db.query<ScanCounts & { start: string }>(
+        `SELECT to_char(date_trunc('${weekly ? 'week' : 'day'}', s.created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS start,
+                ${counts}
+         FROM scans s WHERE ${during} GROUP BY 1`,
+        params,
+      ),
+      this.db.query<ScanCounts & { country: string | null }>(
+        `SELECT s.country, ${counts} FROM scans s WHERE ${during}
+         GROUP BY s.country ORDER BY total DESC, s.country LIMIT ${TOP}`,
+        params,
+      ),
+      this.db.query<ScanCounts & { gtin: string; id: string | null; name: string | null }>(
+        `SELECT s.gtin, p.id, p.name, ${counts} FROM scans s LEFT JOIN products p ON p.gtin = s.gtin
+         WHERE ${during} GROUP BY s.gtin, p.id, p.name ORDER BY total DESC, s.gtin LIMIT ${TOP}`,
+        params,
+      ),
+      this.db.query<{ code: ReasonCode; scans: number }>(
+        `SELECT r ->> 'code' AS code, count(DISTINCT s.id)::int AS scans
+         FROM scans s CROSS JOIN LATERAL jsonb_array_elements(s.reasons) r
+         WHERE ${during} AND r ->> 'verdict' IN ('suspicious', 'counterfeit')
+         GROUP BY 1 ORDER BY scans DESC, code`,
+        params,
+      ),
+    ]);
+
+    const byStart = new Map(series.rows.map((row) => [row.start, row]));
+    return {
+      days: query.days,
+      unit: weekly ? ('week' as const) : ('day' as const),
+      from: new Date(from).toISOString(),
+      to: now.toISOString(),
+      totals: totals.rows[0] ?? { total: 0, flagged: 0, devices: 0, countries: 0, units: 0 },
+      previous: previous.rows[0] ?? { total: 0, flagged: 0 },
+      series: Array.from({ length: steps }, (_, index) => {
+        const start = new Date(from + index * stepDays * DAY_MS).toISOString().slice(0, 10);
+        const row = byStart.get(start);
+        return { start, total: row?.total ?? 0, flagged: row?.flagged ?? 0 };
+      }),
+      /** The ten with the most scans. `country` is null where the scan carried none. */
+      countries: countries.rows,
+      products: products.rows.map(({ id, ...row }) => ({ productId: id, ...row })),
+      reasons: reasons.rows,
     };
   }
 

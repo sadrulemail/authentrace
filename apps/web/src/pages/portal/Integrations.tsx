@@ -107,6 +107,7 @@ export default function Integrations() {
           <ApiKeys onSecret={setSecret} />
           <Webhooks onSecret={setSecret} />
           <SignatureHelp />
+          <EpcisHelp organizationId={user.organization.id} />
         </div>
       )}
     </>
@@ -864,6 +865,79 @@ function SignatureHelp() {
             <span>
               Payloads say what happened, with a link to the portal. Fetch details, such as a reporter’s
               contact, with an API key.
+            </span>
+          </li>
+        </ul>
+      </div>
+    </Card>
+  );
+}
+
+const EPCIS_SNIPPET = `POST /v1/epcis/capture
+Authorization: Bearer atk_…
+Content-Type: application/ld+json
+
+{
+  "@context": ["https://ref.gs1.org/standards/epcis/epcis-context.jsonld"],
+  "type": "EPCISDocument",
+  "schemaVersion": "2.0",
+  "creationDate": "2026-12-20T09:30:00Z",
+  "epcisBody": {
+    "eventList": [{
+      "type": "ObjectEvent",
+      "eventID": "urn:uuid:1f0c1b7e-6d0e-4a53-9f0a-2f6f6f0f7a11",
+      "eventTime": "2026-12-20T09:15:00Z",
+      "eventTimeZoneOffset": "+00:00",
+      "action": "OBSERVE",
+      "bizStep": "shipping",
+      "epcList": ["https://id.gs1.org/01/09506000134352/21/SN000001"],
+      "destinationList": [{
+        "type": "owning_party",
+        "destination": "urn:authentrace:org:{id of the receiver}"
+      }]
+    }]
+  }
+}`;
+
+function EpcisHelp({ organizationId }: { organizationId: string }) {
+  const uri = `urn:authentrace:org:${organizationId}`;
+  return (
+    <Card
+      title="Sending events with GS1 EPCIS 2.0"
+      description="If your ERP or warehouse system speaks EPCIS, it can record shipments, receipts, inspections and sales itself."
+    >
+      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_18rem]">
+        <pre className="overflow-x-auto rounded-lg bg-slate-900 p-4 text-xs leading-relaxed text-slate-100">
+          <code>{EPCIS_SNIPPET}</code>
+        </pre>
+        <ul className="space-y-2 text-sm text-slate-600">
+          <li className="flex gap-2">
+            <Code className="mt-0.5 size-4 shrink-0 text-slate-400" aria-hidden />
+            <span>
+              Your organisation, for partners who ship to you:{' '}
+              <code className="font-mono text-xs break-all text-slate-800">{uri}</code>{' '}
+              <CopyButton value={uri} label="Copy your organisation’s URI" />
+            </span>
+          </li>
+          <li className="flex gap-2">
+            <Code className="mt-0.5 size-4 shrink-0 text-slate-400" aria-hidden />
+            <span>
+              The key needs the <strong>{API_KEY_SCOPE_LABELS['events:write'].label}</strong> scope. Every
+              event follows the same rules as in the portal.
+            </span>
+          </li>
+          <li className="flex gap-2">
+            <Code className="mt-0.5 size-4 shrink-0 text-slate-400" aria-hidden />
+            <span>
+              A document is recorded as a whole or not at all. Events sent again with the same{' '}
+              <code className="font-mono text-xs">eventID</code> are skipped, so it is safe to retry.
+            </span>
+          </li>
+          <li className="flex gap-2">
+            <Code className="mt-0.5 size-4 shrink-0 text-slate-400" aria-hidden />
+            <span>
+              Read events back, yours and your partners’, with{' '}
+              <code className="font-mono text-xs">GET /v1/epcis/events</code>.
             </span>
           </li>
         </ul>

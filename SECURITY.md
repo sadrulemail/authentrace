@@ -43,7 +43,11 @@ compromised API cannot present a forged history as valid without those checks fa
 - **PINs** and **consumer device ids** use separate HKDF sub-keys of the same master key (HMAC), so
   neither is stored in a reversible form.
 - **Passwords** are hashed with scrypt (N=2^14, r=8, p=5, the OWASP-equivalent setting) and compared
-  in constant time. Sign-in is rate-limited per IP (`RATE_LIMIT_LOGIN`).
+  in constant time. Sign-in is rate-limited per IP (`RATE_LIMIT_LOGIN`). Set `TRUST_PROXY` to the
+  number of proxies in front of the API: too high a number lets clients make up their address.
+- **Password reset links** (only with `SMTP_URL`) are signed, work once and expire after 30 minutes.
+  The answer to a request is the same whether or not the address has an account. The token is in the
+  fragment of the link, which browsers do not send to servers, so it stays out of access logs.
 - **Sessions** are HS256 JWTs signed with `JWT_SECRET` that expire after `JWT_TTL`. The web app keeps
   the token in `localStorage`, which an XSS flaw could read. The shipped nginx configuration sends a
   strict Content-Security-Policy (`script-src 'self'`) to limit that risk, and the app renders no raw
@@ -58,9 +62,9 @@ The API refuses to start in production with the example `JWT_SECRET` or an all-z
 
 ### Data integrity in the database
 
-Ledger tables are append-only at the database level: PostgreSQL triggers reject any update of an
-event's payload, hash, signature or chain link, and any delete from `events`, `event_items` and
-`anchors`. `GET /v1/lots/:id/integrity` recomputes every hash, link, signature and Merkle proof and
+Ledger tables are append-only at the database level: PostgreSQL triggers reject any update of a
+recorded event (only its anchor is added, once), and any delete or truncate of `events`,
+`event_items` and `anchors`. `GET /v1/lots/:id/integrity` recomputes every hash, link, signature and Merkle proof and
 checks the roots on-chain.
 
 ### Privacy
@@ -76,6 +80,6 @@ checks the roots on-chain.
 
 - Custodial signing keys (see above). Hardware-backed keys (HSM/KMS) or partner-held keys are on the
   roadmap.
-- No multi-factor authentication yet. For production, put the portal behind your identity provider.
+- Two-factor sign-in is available but not enforced, and there is no single sign-on (OIDC, SAML) yet.
 - A copied QR code verifies until its clone pattern is detected (several devices, impossible travel,
   PIN conflicts). Use the scratch-off PIN for high-value goods.

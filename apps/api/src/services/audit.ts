@@ -9,6 +9,8 @@ export const AUDIT_ACTIONS = [
   'login_failed',
   'account_locked',
   'password_changed',
+  'password_reset_requested',
+  'password_reset_by_email',
   'sessions_revoked',
   'mfa_enabled',
   'mfa_disabled',

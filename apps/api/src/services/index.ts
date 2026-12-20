@@ -2,19 +2,25 @@ import type { ChainGateway } from '../chain/index.js';
 import type { Config } from '../config.js';
 import type { Database } from '../db/client.js';
 import { KeyVault } from '../lib/crypto.js';
+import { createMailer, type Mailer } from '../lib/mailer.js';
 import { AnchorService } from './anchors.js';
 import { ApiKeyService } from './api-keys.js';
 import { AuditLog } from './audit.js';
 import { ContainerService } from './containers.js';
 import { CustodyService } from './custody.js';
+import { EmailService } from './emails.js';
+import { EpcisService } from './epcis-capture.js';
 import { ExportService } from './exports.js';
 import { InsightService } from './insights.js';
 import { EventLedger } from './ledger.js';
 import { LotService } from './lots.js';
+import { Notifier } from './notifier.js';
 import { OrganizationService } from './organizations.js';
 import { ProductService } from './products.js';
+import { RecallPublisher } from './recalls.js';
 import { ReportService } from './reports.js';
 import { ResolverService } from './resolver.js';
+import { ShipmentService } from './shipments.js';
 import { UserService } from './users.js';
 import type { Logger } from './util.js';
 import { VerificationService } from './verification.js';
@@ -28,12 +34,15 @@ export interface Services {
   audit: AuditLog;
   apiKeys: ApiKeyService;
   webhooks: WebhookService;
+  emails: EmailService;
   organizations: OrganizationService;
   users: UserService;
   products: ProductService;
   lots: LotService;
   custody: CustodyService;
   containers: ContainerService;
+  shipments: ShipmentService;
+  epcis: EpcisService;
   exports: ExportService;
   verification: VerificationService;
   anchors: AnchorService;
@@ -47,6 +56,8 @@ export function createServices(deps: {
   db: Database;
   chain: ChainGateway;
   log: Logger;
+  /** Replaces the SMTP server in the configuration, for tests. */
+  mailer?: Mailer | undefined;
 }): Services {
   const { config, db, chain, log } = deps;
   const vault = new KeyVault(config.keyEncryptionKey);
@@ -65,7 +76,16 @@ export function createServices(deps: {
     },
     log,
   );
-  const custody = new CustodyService(db, organizations, ledger);
+  const emails = new EmailService(
+    db,
+    deps.mailer ?? (config.email.smtp ? createMailer(config.email.smtp) : null),
+    { portalUrl: config.publicVerifyUrl, intervalSeconds: config.email.intervalSeconds },
+    log,
+  );
+  const notifier = new Notifier(webhooks, emails);
+  const custody = new CustodyService(db, organizations, ledger, notifier);
+  const containers = new ContainerService(db, custody, { publicVerifyUrl: config.publicVerifyUrl });
+  const recalls = new RecallPublisher(db, chain, log);
   return {
     config,
     db,
@@ -74,8 +94,11 @@ export function createServices(deps: {
     audit,
     apiKeys: new ApiKeyService(db, vault, audit),
     webhooks,
+    emails,
     organizations,
-    users: new UserService(db, organizations, vault, audit),
+    users: new UserService(db, organizations, vault, audit, emails, {
+      portalUrl: config.publicVerifyUrl,
+    }),
     products: new ProductService(db),
     lots: new LotService(
       db,
@@ -83,19 +106,23 @@ export function createServices(deps: {
       ledger,
       vault,
       chain,
-      webhooks,
+      notifier,
+      recalls,
       { publicVerifyUrl: config.publicVerifyUrl, maxLotQuantity: config.maxLotQuantity },
       log,
     ),
     custody,
-    containers: new ContainerService(db, custody, { publicVerifyUrl: config.publicVerifyUrl }),
-    verification: new VerificationService(db, vault, ledger, chain, webhooks, {
+    containers,
+    epcis: new EpcisService(db, custody, containers),
+    shipments: new ShipmentService(db, custody, containers, { overdueDays: config.shipmentOverdueDays }),
+    verification: new VerificationService(db, vault, ledger, chain, notifier, {
       maxDistinctDevices: config.risk.maxDistinctDevices,
       impossibleTravelKmh: config.risk.impossibleTravelKmh,
     }),
     anchors: new AnchorService(
       db,
       chain,
+      recalls,
       {
         maxEvents: config.anchor.maxEvents,
         intervalSeconds: config.anchor.intervalSeconds,
@@ -105,7 +132,7 @@ export function createServices(deps: {
     ),
     insights: new InsightService(db),
     exports: new ExportService(db),
-    reports: new ReportService(db, vault, webhooks),
+    reports: new ReportService(db, vault, notifier),
     resolver: new ResolverService(db, { resolverRoot: config.publicVerifyUrl }),
   };
 }

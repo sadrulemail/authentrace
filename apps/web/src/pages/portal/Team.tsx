@@ -583,6 +583,8 @@ const ACTION_STYLE: Record<string, { label: string; tone: Tone }> = {
   user_created: { label: 'User added', tone: 'teal' },
   user_updated: { label: 'User changed', tone: 'sky' },
   password_reset: { label: 'Password reset', tone: 'amber' },
+  password_reset_requested: { label: 'Password link requested', tone: 'slate' },
+  password_reset_by_email: { label: 'Password reset by email', tone: 'amber' },
   api_key_created: { label: 'API key created', tone: 'teal' },
   api_key_revoked: { label: 'API key revoked', tone: 'slate' },
   webhook_created: { label: 'Webhook added', tone: 'teal' },

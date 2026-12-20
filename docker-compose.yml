@@ -51,7 +51,8 @@ services:
       PUBLIC_VERIFY_URL: ${STACK_PUBLIC_URL:-http://localhost:8080}
       PUBLIC_API_URL: ${STACK_PUBLIC_URL:-http://localhost:8080}
       CORS_ORIGINS: ${STACK_PUBLIC_URL:-http://localhost:8080}
-      TRUST_PROXY: 'true'
+      # One reverse proxy (the web service) stands in front. Raise it for each more (a CDN, a load balancer).
+      TRUST_PROXY: ${TRUST_PROXY_HOPS:-1}
       CHAIN_MODE: ${STACK_CHAIN_MODE:-evm}
       CHAIN_RPC_URL: http://anvil:8545
       CHAIN_ID: '31337'
@@ -64,6 +65,10 @@ services:
       RATE_LIMIT_REPORT: ${RATE_LIMIT_REPORT:-5}
       WEBHOOK_INTERVAL_SECONDS: ${WEBHOOK_INTERVAL_SECONDS:-5}
       WEBHOOK_TIMEOUT_SECONDS: ${WEBHOOK_TIMEOUT_SECONDS:-15}
+      SMTP_URL: ${SMTP_URL:-}
+      EMAIL_FROM: ${EMAIL_FROM:-}
+      EMAIL_INTERVAL_SECONDS: ${EMAIL_INTERVAL_SECONDS:-10}
+      SHIPMENT_OVERDUE_DAYS: ${SHIPMENT_OVERDUE_DAYS:-7}
       SEED_DEMO_DATA: ${SEED_DEMO_DATA:-true}
     depends_on:
       postgres:

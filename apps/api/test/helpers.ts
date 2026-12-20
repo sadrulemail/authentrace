@@ -4,6 +4,7 @@ import type { ChainGateway, ChainInfo, ChainReceipt } from '../src/chain/types.j
 import { loadConfig } from '../src/config.js';
 import { createDatabase } from '../src/db/client.js';
 import { migrate } from '../src/db/migrate.js';
+import type { EmailMessage, Mailer } from '../src/lib/mailer.js';
 import { DEMO_PASSWORD } from '../src/seed/demo.js';
 
 /** Test configuration: in-memory database, fixed test-only secrets, no scheduled anchoring. */
@@ -70,12 +71,27 @@ export interface Response<T = any> {
   body: T;
 }
 
-export async function createTestApp(options: { chain?: ChainGateway; env?: Record<string, string> } = {}) {
+/** A mail server stand-in that keeps what it was given, and refuses while `failing` is set. */
+export class FakeMailer implements Mailer {
+  readonly sent: EmailMessage[] = [];
+  failing: string | null = null;
+
+  async send(message: EmailMessage): Promise<void> {
+    if (this.failing) throw new Error(this.failing);
+    this.sent.push(message);
+  }
+
+  close(): void {}
+}
+
+export async function createTestApp(
+  options: { chain?: ChainGateway; env?: Record<string, string>; mailer?: Mailer } = {},
+) {
   const config = loadConfig({ ...TEST_ENV, ...options.env });
   const db = await createDatabase(config.database);
   await migrate(db);
   const chain = options.chain ?? new FakeChain();
-  const { app, services } = await buildApp({ config, db, chain });
+  const { app, services } = await buildApp({ config, db, chain, mailer: options.mailer });
   await app.ready();
 
   async function request<T = any>(

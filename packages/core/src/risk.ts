@@ -87,6 +87,18 @@ export interface ScanSample {
   lng?: number | null;
 }
 
+/**
+ * Totals over every earlier scan of a unit. Give them when `history` holds only some of the
+ * scans, so the figures stay right however often a unit has been scanned.
+ */
+export interface ScanTotals {
+  scans: number;
+  distinctDevices: number;
+  firstScannedAt: string | null;
+  /** Earlier scans by the device that is scanning now. */
+  onThisDevice: number;
+}
+
 export interface RiskPolicy {
   /** More distinct devices than this on one unit suggests the code was copied onto other packs. */
   maxDistinctDevices: number;
@@ -127,8 +139,9 @@ export interface RiskInput {
   /** ISO 8601 timestamp of this verification. */
   now: string;
   current: ScanSample;
-  /** Earlier scans of the same unit. */
+  /** Earlier scans of the same unit. Leave out forged copies: they say nothing about the genuine pack. */
   history: readonly ScanSample[];
+  totals?: ScanTotals;
   policy?: Partial<RiskPolicy>;
 }
 
@@ -197,6 +210,15 @@ function findTemperatureExcursion(coldChain: RiskInput['coldChain']): string | n
 }
 
 function scanStats(input: RiskInput): ScanStats {
+  const { totals } = input;
+  if (totals) {
+    return {
+      totalScans: totals.scans + 1,
+      distinctDevices: totals.distinctDevices + (totals.onThisDevice > 0 ? 0 : 1),
+      firstScannedAt: totals.firstScannedAt,
+      previousScansOnThisDevice: totals.onThisDevice,
+    };
+  }
   const all = [...input.history, input.current];
   const timestamps = input.history.map((scan) => scan.at).sort();
   return {
@@ -317,7 +339,7 @@ export function assessRisk(input: RiskInput): RiskAssessment {
         message: "The code carries a valid signature from the manufacturer's registered key.",
       });
     }
-    if (input.history.length === 0) {
+    if (stats.totalScans === 1) {
       add('FIRST_VERIFICATION', 'authentic', 'You are the first person to verify this unit.');
     }
   }

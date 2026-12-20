@@ -34,17 +34,19 @@ import {
   Card,
   cx,
   Detail,
+  DownloadButton,
   EmptyState,
   ErrorNotice,
   Field,
   Input,
   Mono,
   PageHeader,
+  Pager,
   Select,
   Spinner,
   Textarea,
 } from '../../components/ui';
-import { api, download, query } from '../../lib/api';
+import { api, query } from '../../lib/api';
 import { useUser } from '../../lib/auth';
 import {
   countryName,
@@ -103,23 +105,23 @@ export default function LotDetail() {
                 Labels
               </ButtonLink>
             )}
-            <Button
-              variant="secondary"
+            <DownloadButton
               icon={FileJson}
-              onClick={() => void download(`/v1/lots/${id}/epcis`, `${data.lot}-epcis.jsonld`)}
+              path={`/v1/lots/${id}/epcis`}
+              filename={`${data.lot}-epcis.jsonld`}
               title="GS1 EPCIS 2.0 JSON-LD"
             >
               EPCIS 2.0
-            </Button>
+            </DownloadButton>
             {data.product.category === 'food' && (
-              <Button
-                variant="secondary"
+              <DownloadButton
                 icon={FileSpreadsheet}
-                onClick={() => void download(`/v1/exports/fsma204?lotId=${id}`, `${data.lot}-fsma204.csv`)}
+                path={`/v1/exports/fsma204?lotId=${id}`}
+                filename={`${data.lot}-fsma204.csv`}
                 title="FDA Food Traceability Rule (FSMA 204) sortable spreadsheet"
               >
                 FSMA 204
-              </Button>
+              </DownloadButton>
             )}
             {data.permissions.recall && data.status === 'active' && canWrite && (
               <Button variant="danger" icon={Siren} onClick={() => setRecallOpen(true)}>
@@ -289,6 +291,7 @@ function RecordEventCard({ lot }: { lot: Lot }) {
         queryClient.invalidateQueries({ queryKey: ['lot', lot.id] }),
         queryClient.invalidateQueries({ queryKey: ['lot-items', lot.id] }),
         queryClient.invalidateQueries({ queryKey: ['lot-integrity', lot.id] }),
+        queryClient.invalidateQueries({ queryKey: ['shipments'] }),
         queryClient.invalidateQueries({ queryKey: ['stats'] }),
       ]);
     },
@@ -309,6 +312,16 @@ function RecordEventCard({ lot }: { lot: Lot }) {
       setFormError('Choose the partner you are shipping to.');
       return;
     }
+    if (type === 'returned' && parsed.serials.length === 0) {
+      setFormError('List the serial numbers of the returned units.');
+      return;
+    }
+    // Empty, or a date the browser could not make sense of.
+    const occurredAt = new Date(form.occurredAt);
+    if (Number.isNaN(occurredAt.getTime())) {
+      setFormError('Enter when this happened.');
+      return;
+    }
     const data: Record<string, string | number> = {};
     if (form.temperature.trim() !== '') data.temperatureC = Number(form.temperature);
     if (form.reference.trim()) data.reference = form.reference.trim();
@@ -318,7 +331,7 @@ function RecordEventCard({ lot }: { lot: Lot }) {
       type,
       recipientOrgId: info.requiresRecipient ? form.recipientOrgId : undefined,
       serials: parsed.serials.length ? parsed.serials : undefined,
-      occurredAt: new Date(form.occurredAt).toISOString(),
+      occurredAt: occurredAt.toISOString(),
       location: form.locationName.trim()
         ? { name: form.locationName.trim(), country: form.locationCountry.trim().toUpperCase() }
         : undefined,
@@ -375,7 +388,11 @@ function RecordEventCard({ lot }: { lot: Lot }) {
           hint={
             type === 'received'
               ? 'Empty: every unit shipped to you.'
-              : 'Empty: every eligible unit you hold. Or list serials, with ranges like SN000001..SN000050.'
+              : type === 'shipment_cancelled'
+                ? 'Empty: every loose unit of this lot you have on its way.'
+                : type === 'returned'
+                  ? 'The serial numbers of the units the customer brought back.'
+                  : 'Empty: every eligible unit you hold. Or list serials, with ranges like SN000001..SN000050.'
           }
         >
           {(props) => (
@@ -502,7 +519,6 @@ function UnitsCard({ lotId }: { lotId: string }) {
       ),
     placeholderData: keepPreviousData,
   });
-  const total = items.data?.total ?? 0;
 
   return (
     <Card
@@ -548,65 +564,46 @@ function UnitsCard({ lotId }: { lotId: string }) {
       ) : items.data.items.length === 0 ? (
         <EmptyState icon={ShieldCheck} title="No units match" />
       ) : (
-        <>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="bg-slate-50 text-xs text-slate-500">
-                <tr>
-                  <th className="px-4 py-2 font-medium">Serial</th>
-                  <th className="px-4 py-2 font-medium">Status</th>
-                  <th className="px-4 py-2 font-medium">Held by</th>
-                  <th className="px-4 py-2 text-right font-medium">Scans</th>
-                  <th className="px-4 py-2 font-medium">PIN</th>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="bg-slate-50 text-xs text-slate-500">
+              <tr>
+                <th className="px-4 py-2 font-medium">Serial</th>
+                <th className="px-4 py-2 font-medium">Status</th>
+                <th className="px-4 py-2 font-medium">Held by</th>
+                <th className="px-4 py-2 text-right font-medium">Scans</th>
+                <th className="px-4 py-2 font-medium">PIN</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {items.data.items.map((item) => (
+                <tr key={item.serial}>
+                  <td className="px-4 py-2 font-mono text-xs">{item.serial}</td>
+                  <td className="px-4 py-2">
+                    <ItemStatusBadge status={item.status} />
+                  </td>
+                  <td className="px-4 py-2 text-slate-700">
+                    {item.custodian.name}
+                    {item.pendingRecipient && (
+                      <span className="block text-xs text-slate-500">→ {item.pendingRecipient}</span>
+                    )}
+                  </td>
+                  <td className="px-4 py-2 text-right tabular-nums">
+                    {item.scanCount}
+                    {item.flaggedScanCount > 0 && (
+                      <Badge tone="rose" className="ml-2">
+                        {item.flaggedScanCount} flagged
+                      </Badge>
+                    )}
+                  </td>
+                  <td className="px-4 py-2 text-xs text-slate-500">{item.claimed ? 'Registered' : '—'}</td>
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {items.data.items.map((item) => (
-                  <tr key={item.serial}>
-                    <td className="px-4 py-2 font-mono text-xs">{item.serial}</td>
-                    <td className="px-4 py-2">
-                      <ItemStatusBadge status={item.status} />
-                    </td>
-                    <td className="px-4 py-2 text-slate-700">
-                      {item.custodian.name}
-                      {item.pendingRecipient && (
-                        <span className="block text-xs text-slate-500">→ {item.pendingRecipient}</span>
-                      )}
-                    </td>
-                    <td className="px-4 py-2 text-right tabular-nums">
-                      {item.scanCount}
-                      {item.flaggedScanCount > 0 && (
-                        <Badge tone="rose" className="ml-2">
-                          {item.flaggedScanCount} flagged
-                        </Badge>
-                      )}
-                    </td>
-                    <td className="px-4 py-2 text-xs text-slate-500">{item.claimed ? 'Registered' : '—'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <div className="flex items-center justify-between border-t border-slate-100 px-4 py-3 text-sm text-slate-600">
-            <span className="tabular-nums">
-              {page * PAGE_SIZE + 1}–{Math.min((page + 1) * PAGE_SIZE, total)} of {formatNumber(total)}
-            </span>
-            <div className="flex gap-2">
-              <Button variant="secondary" size="sm" disabled={page === 0} onClick={() => setPage(page - 1)}>
-                Previous
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={(page + 1) * PAGE_SIZE >= total}
-                onClick={() => setPage(page + 1)}
-              >
-                Next
-              </Button>
-            </div>
-          </div>
-        </>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
+      {items.data && <Pager page={page} pageSize={PAGE_SIZE} total={items.data.total} onPage={setPage} />}
     </Card>
   );
 }
@@ -662,6 +659,7 @@ function IntegrityCard({ lotId }: { lotId: string }) {
             <AuditRow ok={data.chain.valid} label="Hash chain intact" />
             <AuditRow ok={data.chain.headMatches} label="Stored head matches the chain" />
             <AuditRow ok={data.signerKeys.valid} label="Signatures match registered keys" />
+            <AuditRow ok={data.records.valid} label="Database records match what was signed" />
             <AuditRow
               ok={data.anchors.anchoredEvents === 0 ? null : data.anchors.proofsValid}
               label={`Merkle proofs (${data.anchors.anchoredEvents} anchored, ${data.anchors.pendingEvents} pending)`}

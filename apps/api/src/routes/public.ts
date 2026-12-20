@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { API_VERSION } from '../lib/version.js';
 import { actorOf } from '../plugins/auth.js';
 import type { Services } from '../services/index.js';
+import { ANALYTICS_PERIODS } from '../services/insights.js';
 import { assertCanWrite } from '../services/util.js';
 import { countryCode, pagination, secured, verdict } from './schemas.js';
 
@@ -59,6 +60,8 @@ export const publicRoutes =
         version: API_VERSION,
         verifyBaseUrl: services.config.publicVerifyUrl,
         chain: services.chain.info,
+        /** Whether the platform sends email: notifications and password links. */
+        email: services.emails.enabled,
       }),
     );
 
@@ -100,6 +103,27 @@ export const publicRoutes =
     );
 
     app.get(
+      '/v1/analytics/scans',
+      {
+        config: { apiKeyScope: 'read' },
+        onRequest: [app.authenticate],
+        schema: {
+          tags: ['Insights'],
+          summary: 'Consumer scans over a period: trend, countries, products and why scans were flagged',
+          ...secured,
+          querystring: z.object({
+            days: z.coerce
+              .number()
+              .pipe(z.union(ANALYTICS_PERIODS.map((days) => z.literal(days))))
+              .default(30),
+            productId: z.uuid().optional(),
+          }),
+        },
+      },
+      async (request) => services.insights.scanAnalytics(actorOf(request), request.query),
+    );
+
+    app.get(
       '/v1/anchors',
       {
         config: { apiKeyScope: 'read' },
@@ -117,6 +141,8 @@ export const publicRoutes =
     app.post(
       '/v1/anchors/run',
       {
+        // Every run can send a paid transaction.
+        config: { rateLimit: { max: 6, timeWindow: '1 minute' } },
         onRequest: [app.authenticate],
         schema: {
           tags: ['Anchors'],

@@ -2,6 +2,7 @@ import { buildMerkleTree, getMerkleProof, type Hex } from '@authentrace/core';
 import { explorerTxUrl, type ChainGateway, type ChainReceipt } from '../chain/index.js';
 import type { Database } from '../db/client.js';
 import { notFound } from '../lib/errors.js';
+import type { RecallPublisher } from './recalls.js';
 import { iso, type Logger } from './util.js';
 
 export interface AnchorView {
@@ -49,11 +50,15 @@ export class AnchorService {
   constructor(
     private readonly db: Database,
     private readonly chain: ChainGateway,
+    private readonly recalls: RecallPublisher,
     private readonly options: { maxEvents: number; intervalSeconds: number; publicApiUrl: string },
     private readonly log: Logger,
   ) {}
 
-  /** Anchors the oldest pending events. Concurrent calls share one run. */
+  /**
+   * Anchors the oldest pending events, then publishes recalls that have not reached the chain
+   * yet. Concurrent calls share one run.
+   */
   anchorPending(): Promise<AnchorView | null> {
     this.inFlight ??= this.run().finally(() => {
       this.inFlight = null;
@@ -62,6 +67,12 @@ export class AnchorService {
   }
 
   private async run(): Promise<AnchorView | null> {
+    const anchor = await this.anchorBatch();
+    await this.recalls.publishPending();
+    return anchor;
+  }
+
+  private async anchorBatch(): Promise<AnchorView | null> {
     const { rows: pending } = await this.db.query<{ id: string; seq: number; hash: Hex }>(
       'SELECT id, seq, hash FROM events WHERE anchor_id IS NULL ORDER BY seq LIMIT $1',
       [this.options.maxEvents],

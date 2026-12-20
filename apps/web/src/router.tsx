@@ -27,6 +27,14 @@ const Containers = lazy(() => import('./pages/portal/Containers'));
 const ContainerDetail = lazy(() => import('./pages/portal/ContainerDetail'));
 const ContainerLabel = lazy(() => import('./pages/portal/ContainerLabel'));
 const Account = lazy(() => import('./pages/portal/Account'));
+const Shipments = lazy(() => import('./pages/portal/Shipments'));
+const Analytics = lazy(() => import('./pages/portal/Analytics'));
+const ForgotPassword = lazy(() =>
+  import('./pages/PasswordReset').then((module) => ({ default: module.ForgotPassword })),
+);
+const ResetPassword = lazy(() =>
+  import('./pages/PasswordReset').then((module) => ({ default: module.ResetPassword })),
+);
 
 /** Signed in, with a password of their own. */
 function portal(children: ReactNode) {
@@ -61,6 +69,8 @@ export const router = createBrowserRouter([
     ],
   },
   { path: 'login', element: page(Login) },
+  { path: 'forgot-password', element: page(ForgotPassword) },
+  { path: 'reset-password', element: page(ResetPassword) },
   {
     path: 'app',
     element: portal(page(PortalLayout)),
@@ -72,6 +82,8 @@ export const router = createBrowserRouter([
       { path: 'lots/:id', element: page(LotDetail) },
       { path: 'containers', element: page(Containers) },
       { path: 'containers/:id', element: page(ContainerDetail) },
+      { path: 'shipments', element: page(Shipments) },
+      { path: 'analytics', element: page(Analytics) },
       { path: 'alerts', element: page(Alerts) },
       { path: 'reports', element: page(Reports) },
       { path: 'anchors', element: page(Anchors) },

@@ -9,6 +9,8 @@ export interface Actor {
   orgId: string;
   orgType: OrgType;
   role: UserRole;
+  /** Set when an API key makes the request: what it may do is limited by its scopes. */
+  viaApiKey?: boolean;
 }
 
 /** Organisation types that physically hold goods. */

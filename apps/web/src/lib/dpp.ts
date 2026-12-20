@@ -24,6 +24,17 @@ export interface DppField {
   group: 'identity' | 'composition' | 'sustainability' | 'handling';
 }
 
+/** A number attribute that was saved as text still counts, exactly as in the API's cold-chain check. */
+function numeric(value: unknown): number | null {
+  const number = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
+  return typeof number === 'number' && Number.isFinite(number) ? number : null;
+}
+
+/** The storage temperatures the cold-chain check uses. */
+export function storageRange(attributes: Record<string, unknown> | undefined) {
+  return { min: numeric(attributes?.storageMinC), max: numeric(attributes?.storageMaxC) };
+}
+
 const storage: DppField[] = [
   {
     key: 'storage',

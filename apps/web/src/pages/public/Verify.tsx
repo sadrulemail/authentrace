@@ -18,10 +18,10 @@ import { CATEGORY_STYLE, VERDICT_STYLE } from '../../components/domain';
 import { ReportProblem } from '../../components/ReportProblem';
 import { Timeline } from '../../components/Timeline';
 import { Button, ButtonLink, Card, cx, Detail, Input, Mono, Spinner } from '../../components/ui';
-import { api } from '../../lib/api';
+import { api, apiUrl } from '../../lib/api';
 import { auditInBrowser, type CheckState } from '../../lib/audit';
 import { coarseLocation, deviceId } from '../../lib/device';
-import { DPP_GROUPS, DPP_TEMPLATES, type DppField } from '../../lib/dpp';
+import { DPP_GROUPS, DPP_TEMPLATES, storageRange, type DppField } from '../../lib/dpp';
 import {
   countryName,
   flag,
@@ -100,11 +100,7 @@ export default function Verify() {
     );
   }
 
-  const attributes = result.product?.attributes ?? {};
-  const tempRange = {
-    min: typeof attributes.storageMinC === 'number' ? attributes.storageMinC : null,
-    max: typeof attributes.storageMaxC === 'number' ? attributes.storageMaxC : null,
-  };
+  const tempRange = storageRange(result.product?.attributes);
 
   return (
     <div className="mx-auto max-w-5xl px-4 py-6 sm:py-10">
@@ -155,7 +151,9 @@ export default function Verify() {
 
           {result.product && result.manufacturer && result.lot && <ProductCard result={result} />}
 
-          {result.product && <Passport category={result.product.category} attributes={attributes} />}
+          {result.product && (
+            <Passport category={result.product.category} attributes={result.product.attributes} />
+          )}
 
           {result.product && result.manufacturer && result.product.links.length > 0 && (
             <ManufacturerLinks links={result.product.links} manufacturer={result.manufacturer.name} />
@@ -194,6 +192,7 @@ export default function Verify() {
                   })}
                 />
                 <Check state={audit.signatures} label={t('verify.checkSignatures')} />
+                <Check state={audit.records} label={t('verify.checkRecords')} />
                 <Check
                   state={audit.proofs}
                   label={t('verify.checkProofs', {
@@ -498,7 +497,7 @@ function ChainSummary({ result }: { result: VerifyResult }) {
             <li key={anchor.merkleRoot} className="flex flex-wrap items-center gap-x-2">
               <span className="text-slate-500">{t('verify.merkleRoot')}:</span>
               <a
-                href={`/v1/public/anchors/${anchor.merkleRoot}`}
+                href={apiUrl(`/v1/public/anchors/${anchor.merkleRoot}`)}
                 target="_blank"
                 rel="noreferrer"
                 className="font-mono text-teal-700 hover:underline"
@@ -539,6 +538,7 @@ function PinCard({
 }) {
   const { t } = useI18n();
   const [value, setValue] = useState('');
+  const [incomplete, setIncomplete] = useState(false);
   const codes = new Set(result.reasons.map((reason) => reason.code));
   const registeredHere = codes.has('PIN_CLAIMED') || codes.has('PIN_CONFIRMED');
 
@@ -554,7 +554,9 @@ function PinCard({
   function submit(event: FormEvent) {
     event.preventDefault();
     const normalized = value.trim().toUpperCase();
-    if (normalized.replace(/[^A-Z0-9]/g, '').length === 8) onSubmit(normalized);
+    const complete = normalized.replace(/[^A-Z0-9]/g, '').length === 8;
+    setIncomplete(!complete);
+    if (complete) onSubmit(normalized);
   }
 
   return (
@@ -581,7 +583,11 @@ function PinCard({
           {t('verify.pinSubmit')}
         </Button>
       </form>
-      {failed && <p className="mt-2 text-sm text-rose-700">{t('verify.error')}</p>}
+      {(incomplete || failed) && (
+        <p role="alert" className="mt-2 text-sm text-rose-700">
+          {t(incomplete ? 'verify.pinIncomplete' : 'verify.error')}
+        </p>
+      )}
     </Card>
   );
 }

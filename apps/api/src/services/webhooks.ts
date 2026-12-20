@@ -32,7 +32,35 @@ export interface WebhookOptions {
 }
 
 /** Who may receive an event, besides the platform operator and regulators (who see everything). */
-export type Audience = { lotId: string } | { gtin: string; itemId: string | null };
+export type Audience = { lotId: string } | { gtin: string; itemId: string | null } | { orgIds: string[] };
+
+export interface PlatformEvent {
+  type: WebhookEvent;
+  data: Record<string, unknown>;
+  /** Adds a link to the page in the web app. */
+  portalPath?: string;
+}
+
+/** The organisations that see the subject in the portal (see lotVisibility and scanVisibility). */
+export async function audienceOf(db: Queryable, audience: Audience): Promise<string[]> {
+  if ('orgIds' in audience) return audience.orgIds;
+  const { rows } =
+    'lotId' in audience
+      ? await db.query<{ org_id: string | null }>(
+          `SELECT p.org_id FROM batches b JOIN products p ON p.id = b.product_id WHERE b.id = $1
+           UNION SELECT custodian_org_id FROM items WHERE batch_id = $1
+           UNION SELECT pending_recipient_org_id FROM items WHERE batch_id = $1
+           UNION SELECT actor_org_id FROM events WHERE batch_id = $1
+           UNION SELECT recipient_org_id FROM events WHERE batch_id = $1`,
+          [audience.lotId],
+        )
+      : await db.query<{ org_id: string | null }>(
+          `SELECT org_id FROM products WHERE gtin = $1
+           UNION SELECT custodian_org_id FROM items WHERE id = $2::uuid`,
+          [audience.gtin, audience.itemId],
+        );
+  return rows.flatMap((row) => (row.org_id ? [row.org_id] : []));
+}
 
 export interface WebhookView {
   id: string;
@@ -390,17 +418,13 @@ export class WebhookService {
    * Call it with the transaction that makes the change, so the message exists exactly when the
    * change does. `portalPath` adds a link to the page in the web app.
    */
-  async publish(
-    db: Queryable,
-    event: { type: WebhookEvent; data: Record<string, unknown>; portalPath?: string },
-    audience: Audience,
-  ): Promise<void> {
+  async publish(db: Queryable, event: PlatformEvent, audience: Audience): Promise<void> {
     const { rows } = await db.query<{ subscribed: boolean }>(
       'SELECT EXISTS (SELECT 1 FROM webhooks WHERE active AND $1 = ANY (events)) AS subscribed',
       [event.type],
     );
     if (!rows[0]?.subscribed) return;
-    const orgIds = await this.audienceOf(db, audience);
+    const orgIds = await audienceOf(db, audience);
     const body = JSON.stringify({
       type: event.type,
       timestamp: new Date().toISOString(),
@@ -415,26 +439,6 @@ export class WebhookService {
          AND (w.org_id = ANY ($3::uuid[]) OR o.type IN ('platform', 'regulator'))`,
       [event.type, body, orgIds],
     );
-  }
-
-  /** The organisations that see the subject in the portal (see lotVisibility and scanVisibility). */
-  private async audienceOf(db: Queryable, audience: Audience): Promise<string[]> {
-    const { rows } =
-      'lotId' in audience
-        ? await db.query<{ org_id: string | null }>(
-            `SELECT p.org_id FROM batches b JOIN products p ON p.id = b.product_id WHERE b.id = $1
-             UNION SELECT custodian_org_id FROM items WHERE batch_id = $1
-             UNION SELECT pending_recipient_org_id FROM items WHERE batch_id = $1
-             UNION SELECT actor_org_id FROM events WHERE batch_id = $1
-             UNION SELECT recipient_org_id FROM events WHERE batch_id = $1`,
-            [audience.lotId],
-          )
-        : await db.query<{ org_id: string | null }>(
-            `SELECT org_id FROM products WHERE gtin = $1
-             UNION SELECT custodian_org_id FROM items WHERE id = $2::uuid`,
-            [audience.gtin, audience.itemId],
-          );
-    return rows.flatMap((row) => (row.org_id ? [row.org_id] : []));
   }
 
   // ---------------------------------------------------------------- delivery

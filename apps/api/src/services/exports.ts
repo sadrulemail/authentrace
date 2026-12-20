@@ -68,6 +68,7 @@ interface EventRow {
   source_name: string | null;
   source_country: string | null;
   source_location: Partial<EventLocation> | null;
+  cancelled_units: number;
 }
 
 /**
@@ -145,7 +146,8 @@ export class ExportService {
               e.payload -> 'location' AS location, e.payload -> 'data' AS data,
               b.lot, b.facility, b.origin_country, p.gtin, p.name AS product_name, m.name AS manufacturer_name,
               a.name AS actor_name, a.country AS actor_country, r.name AS recipient_name, r.country AS recipient_country,
-              src.name AS source_name, src.country AS source_country, src.location AS source_location
+              src.name AS source_name, src.country AS source_country, src.location AS source_location,
+              cancelled.units AS cancelled_units
        FROM events e
        JOIN batches b ON b.id = e.batch_id
        JOIN products p ON p.id = b.product_id
@@ -160,6 +162,15 @@ export class ExportService {
            AND s.recipient_org_id = e.actor_org_id AND s.seq < e.seq
          ORDER BY s.seq DESC LIMIT 1
        ) src ON true
+       -- Units whose shipment was cancelled before they arrived were never shipped.
+       LEFT JOIN LATERAL (
+         SELECT count(*)::int AS units FROM event_items ei
+         WHERE e.type = 'shipped' AND ei.event_id = e.id AND (
+           SELECT n.type FROM event_items ni JOIN events n ON n.id = ni.event_id
+           WHERE ni.item_id = ei.item_id AND n.seq > e.seq
+             AND n.type IN ('shipped', 'received', 'shipment_cancelled')
+           ORDER BY n.seq LIMIT 1) = 'shipment_cancelled'
+       ) cancelled ON true
        WHERE ${where.join(' AND ')}
        ORDER BY p.gtin, b.lot, e.occurred_at, e.seq
        LIMIT $${params.length}`,
@@ -173,6 +184,8 @@ export class ExportService {
 
     const lines = [FSMA_204_COLUMNS.map(csvCell).join(',')];
     for (const row of rows) {
+      const units = row.item_count - row.cancelled_units;
+      if (units === 0) continue;
       const occurredAt = new Date(row.occurred_at).toISOString();
       const [documentType, documentNumber] = referenceDocument(row.data);
       const tlcSource = [row.manufacturer_name, row.facility, row.origin_country].filter(Boolean).join(', ');
@@ -186,7 +199,7 @@ export class ExportService {
           CTE[row.type] ?? row.type,
           occurredAt.slice(0, 10),
           occurredAt,
-          row.item_count,
+          units,
           'each',
           place(row.actor_name, row.actor_country, row.location),
           row.source_name ? place(row.source_name, row.source_country, row.source_location) : null,
@@ -210,7 +223,7 @@ export class ExportService {
     return {
       filename: `fsma204-${scope.replace(/[^A-Za-z0-9._-]/g, '_')}-${stamp}.csv`,
       csv: `\uFEFF${lines.join('\r\n')}\r\n`,
-      rows: rows.length,
+      rows: lines.length - 1,
     };
   }
 }

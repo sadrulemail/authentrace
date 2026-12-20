@@ -10,7 +10,14 @@ import { z } from 'zod';
 
 export const idParams = z.object({ id: z.uuid() });
 
-export const countryCode = z.string().regex(/^[A-Za-z]{2}$/, 'an ISO 3166-1 alpha-2 country code, e.g. BD');
+/** Upper-cased on the way in: it ends up in signed records, where `bd` and `BD` would differ. */
+export const countryCode = z
+  .string()
+  .regex(/^[A-Za-z]{2}$/, 'an ISO 3166-1 alpha-2 country code, e.g. BD')
+  .toUpperCase();
+
+/** A name for people to read. Trimmed before its length is checked, so spaces alone do not pass. */
+export const displayName = (max: number) => z.string().trim().min(2).max(max);
 
 export const lotOrSerial = z
   .string()
@@ -27,7 +34,7 @@ export const eventData = z
   .refine((value) => Object.keys(value).length <= 30, 'at most 30 data fields');
 
 export const location = z.object({
-  name: z.string().min(1).max(120),
+  name: z.string().trim().min(1).max(120),
   country: countryCode,
   lat: z.number().min(-90).max(90).optional(),
   lng: z.number().min(-180).max(180).optional(),
@@ -35,6 +42,15 @@ export const location = z.object({
 
 export const pagination = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(50),
+  offset: z.coerce.number().int().min(0).default(0),
+});
+
+/**
+ * Paging for lists that answer with a plain array: the number of matches goes into the
+ * X-Total-Count header. Without parameters they return the first 500, as they always have.
+ */
+export const arrayPage = z.object({
+  limit: z.coerce.number().int().min(1).max(500).default(500),
   offset: z.coerce.number().int().min(0).default(0),
 });
 

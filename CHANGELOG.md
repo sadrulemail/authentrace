@@ -6,6 +6,61 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **GS1 EPCIS 2.0 capture**: partners' own systems record shipments, receipts, storage,
+  inspections, sales, returns and cancelled shipments with `POST /v1/epcis/capture` (JSON-LD). A
+  document is recorded as a whole or not at all, and an `eventID` sent again is skipped. Units are
+  named by GS1 Digital Link or EPC URN, cases by SSCC.
+- **GS1 EPCIS 2.0 queries**: `GET /v1/epcis/events`, with filters by time, business step and EPC,
+  and paging.
+- **Shipments page** and `/v1/shipments`: what is on its way in and out, receive all or some of it
+  in one step, and a warning for what takes longer than `SHIPMENT_OVERDUE_DAYS`.
+- **Cancel a shipment** that never left or came back undelivered, for loose units and for cases.
+- **Customer returns**: a retailer takes a sold unit back into stock. The unit's scan history
+  starts again, so the next buyer is not warned about the first one's scans.
+- **Email notifications** for recalls, shipments, consumer reports and (opt-in) flagged scans, which
+  each person chooses under _Your account_. Needs a mail server (`SMTP_URL`, `EMAIL_FROM`).
+- **"Forgot your password?"** by email: a link that works once, for 30 minutes.
+- **Scan analytics**: scans over time, countries, products and the reasons for flagged scans, for
+  30 days, 90 days or 12 months (`GET /v1/analytics/scans`).
+- Webhook events `shipment.sent`, `shipment.received` and `shipment.cancelled`.
+- Search and paging for lots and products, in the portal and the API (`X-Total-Count`).
+
+### Changed
+
+- Serial numbers are unique per product, as a GS1 SGTIN must be: a new lot with the same prefix
+  continues the numbering. Units made before keep theirs.
+- Label sheets, which show the scratch-off PINs, are no longer open to viewers and `read` API keys:
+  they need an operator, an administrator or a key with `labels:read`.
+- `TRUST_PROXY` takes the number of proxies in front of the API, or their addresses. `true` still
+  works and means one. Behind a CDN or load balancer, set `TRUST_PROXY_HOPS` for docker compose.
+- `POST /v1/anchors/run` is rate limited, since every run can cost a transaction.
+- Migrations `008` and `009` apply automatically at start-up.
+
+### Fixed
+
+- **Rate limits could be avoided**, and wrong addresses written to the security log, by sending a
+  made-up `X-Forwarded-For` header.
+- **Forged copies counted against the genuine unit**: scans of a copied serial with a bad signature
+  could turn the real pack _Suspicious_. They now raise only their own alert.
+- The verification page checked the signed records but not that the values shown next to them were
+  the signed ones, and skipped a record said to be anchored that came without its proof.
+- A recall made while the blockchain could not be reached was never published on-chain. It is now
+  sent with the next anchoring run.
+- Recalls and anchoring at the same moment could use the same transaction number, and one failed.
+- A dropped PostgreSQL connection could stop the API process.
+- The database guards let some columns of a recorded event change, and tables be emptied with
+  `TRUNCATE`; the integrity audit now also catches a relabelled event.
+- The integrity audit reported lots as tampered after the platform moved to another registry.
+- Expired units could be sold; lots could be made in the future and have events from before they
+  were made.
+- Scan and device counts stopped growing for units that had been scanned very often.
+- Text the database cannot store (such as a NUL character) caused a server error instead of a `400`,
+  and names made only of spaces were accepted.
+- In the portal: failed downloads said nothing, and sessions longer than 25 days ended at once. On
+  the verification page, an incomplete PIN was ignored without a message.
+
 ## [1.1.0] - 2026-12-07
 
 ### Added

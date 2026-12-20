@@ -406,4 +406,102 @@ CREATE TABLE revoked_tokens (
 CREATE INDEX revoked_tokens_expires_idx ON revoked_tokens (expires_at);
 `,
   },
+  {
+    id: '008_ledger_guards',
+    sql: /* sql */ `
+-- Only an event's anchor may still change, and only once: everything recorded is fixed, the
+-- copies of signed fields (type, parties, count) included.
+CREATE OR REPLACE FUNCTION forbid_event_rewrite() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF (to_jsonb(NEW) - ARRAY['anchor_id', 'merkle_index', 'merkle_proof'])
+     IS DISTINCT FROM (to_jsonb(OLD) - ARRAY['anchor_id', 'merkle_index', 'merkle_proof']) THEN
+    RAISE EXCEPTION 'supply chain events are append-only';
+  END IF;
+  IF OLD.anchor_id IS NOT NULL
+     AND (NEW.anchor_id IS DISTINCT FROM OLD.anchor_id
+          OR NEW.merkle_index IS DISTINCT FROM OLD.merkle_index
+          OR NEW.merkle_proof IS DISTINCT FROM OLD.merkle_proof) THEN
+    RAISE EXCEPTION 'an anchored event cannot be moved to another anchor';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+CREATE TRIGGER event_items_no_update BEFORE UPDATE ON event_items FOR EACH ROW EXECUTE FUNCTION forbid_update();
+CREATE TRIGGER anchors_no_update BEFORE UPDATE ON anchors FOR EACH ROW EXECUTE FUNCTION forbid_update();
+
+-- TRUNCATE skips row triggers, so the tables that only ever grow need a guard of their own.
+CREATE FUNCTION forbid_truncate() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION '% cannot be emptied', TG_TABLE_NAME;
+END
+$$;
+CREATE TRIGGER events_no_truncate BEFORE TRUNCATE ON events FOR EACH STATEMENT EXECUTE FUNCTION forbid_truncate();
+CREATE TRIGGER event_items_no_truncate BEFORE TRUNCATE ON event_items FOR EACH STATEMENT EXECUTE FUNCTION forbid_truncate();
+CREATE TRIGGER anchors_no_truncate BEFORE TRUNCATE ON anchors FOR EACH STATEMENT EXECUTE FUNCTION forbid_truncate();
+CREATE TRIGGER audit_log_no_truncate BEFORE TRUNCATE ON audit_log FOR EACH STATEMENT EXECUTE FUNCTION forbid_truncate();
+CREATE TRIGGER reports_no_truncate BEFORE TRUNCATE ON reports FOR EACH STATEMENT EXECUTE FUNCTION forbid_truncate();
+CREATE TRIGGER report_updates_no_truncate BEFORE TRUNCATE ON report_updates FOR EACH STATEMENT EXECUTE FUNCTION forbid_truncate();
+
+-- Recalls still waiting to be published on-chain.
+CREATE INDEX batches_unpublished_recalls_idx ON batches (recalled_at)
+  WHERE status = 'recalled' AND recall_tx_hash IS NULL;
+`,
+  },
+  {
+    id: '009_shipments_returns_email',
+    sql: /* sql */ `
+-- Shipments taken back before they arrive, and sold units customers return.
+ALTER TABLE events DROP CONSTRAINT events_type_check;
+ALTER TABLE events ADD CONSTRAINT events_type_check CHECK (type IN (
+  'commissioned', 'shipped', 'received', 'stored', 'inspected', 'sold', 'decommissioned', 'recalled', 'packed',
+  'unpacked', 'shipment_cancelled', 'returned'
+));
+CREATE INDEX items_in_transit_idx ON items (custodian_org_id) WHERE status = 'in_transit';
+CREATE INDEX scans_created_idx ON scans (created_at);
+
+ALTER TABLE webhooks DROP CONSTRAINT webhooks_events_valid;
+ALTER TABLE webhooks ADD CONSTRAINT webhooks_events_valid CHECK (
+  cardinality(events) > 0
+  AND events <@ ARRAY['scan.flagged', 'report.created', 'report.updated', 'lot.recalled', 'shipment.sent',
+                      'shipment.received', 'shipment.cancelled']
+);
+
+-- Which platform events a person gets by email. Flagged scans are opt-in: there can be many.
+ALTER TABLE users ADD COLUMN email_topics text[] NOT NULL DEFAULT ARRAY['recalls', 'shipments', 'reports'];
+ALTER TABLE users ADD CONSTRAINT users_email_topics_valid CHECK (
+  email_topics <@ ARRAY['recalls', 'shipments', 'reports', 'flagged_scans']
+);
+
+-- Outbox for email, sent by a background loop. The text is removed once a message is finished.
+CREATE TABLE emails (
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id         uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  to_address      text NOT NULL,
+  topic           text NOT NULL,
+  -- Messages with the same key are not repeated to the same person within a quiet period.
+  quiet_key       text,
+  subject         text NOT NULL,
+  body            jsonb NOT NULL,
+  status          text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sent', 'failed')),
+  attempts        integer NOT NULL DEFAULT 0,
+  next_attempt_at timestamptz NOT NULL DEFAULT now(),
+  expires_at      timestamptz,
+  last_error      text,
+  created_at      timestamptz NOT NULL DEFAULT now(),
+  sent_at         timestamptz
+);
+CREATE INDEX emails_due_idx ON emails (next_attempt_at) WHERE status = 'pending';
+CREATE INDEX emails_quiet_idx ON emails (user_id, quiet_key, created_at DESC) WHERE quiet_key IS NOT NULL;
+
+-- EPCIS events captured from partners' systems, by their own event id: sending one twice is safe.
+CREATE TABLE epcis_captures (
+  org_id      uuid NOT NULL REFERENCES organizations (id),
+  epcis_id    text NOT NULL CHECK (char_length(epcis_id) <= 500),
+  event_ids   uuid[] NOT NULL,
+  captured_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (org_id, epcis_id)
+);
+`,
+  },
 ];

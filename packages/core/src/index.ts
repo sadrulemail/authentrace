@@ -1,6 +1,7 @@
 export * from './canonical.js';
 export * from './encoding.js';
 export * from './epcis.js';
+export * from './epcis-parse.js';
 export * from './events.js';
 export * from './gs1.js';
 export * from './hash.js';

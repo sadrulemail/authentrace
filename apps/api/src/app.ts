@@ -15,16 +15,21 @@ import type { ChainGateway } from './chain/index.js';
 import type { Config } from './config.js';
 import type { Database } from './db/client.js';
 import { AppError } from './lib/errors.js';
+import type { Mailer } from './lib/mailer.js';
+import { isPublicAddress } from './lib/outbound.js';
+import { assertStorableText } from './lib/text.js';
 import { API_VERSION } from './lib/version.js';
 import { authPlugin } from './plugins/auth.js';
 import { authRoutes } from './routes/auth.js';
 import { containerRoutes } from './routes/containers.js';
+import { epcisRoutes } from './routes/epcis.js';
 import { exportRoutes } from './routes/exports.js';
 import { integrationRoutes } from './routes/integrations.js';
 import { lotRoutes } from './routes/lots.js';
 import { publicRoutes } from './routes/public.js';
 import { reportRoutes } from './routes/reports.js';
 import { resolverRoutes } from './routes/resolver.js';
+import { shipmentRoutes } from './routes/shipments.js';
 import { teamRoutes } from './routes/team.js';
 import { createServices } from './services/index.js';
 
@@ -33,18 +38,31 @@ export interface BuildAppOptions {
   db: Database;
   chain: ChainGateway;
   logger?: FastifyServerOptions['logger'];
+  /** Replaces the SMTP server in the configuration, for tests. */
+  mailer?: Mailer | undefined;
 }
 
-export async function buildApp({ config, db, chain, logger = false }: BuildAppOptions) {
+/**
+ * Fastify's `trustProxy` for a number of proxies. Fastify ignores a bare count, because a client
+ * that reaches the API directly could add as many entries as it takes. So the nearest proxy must
+ * also connect from a private address, as a proxy on the same network does; one that connects from
+ * a public address has to be named in TRUST_PROXY.
+ */
+function trustedProxies(setting: Config['trustProxy']) {
+  if (typeof setting !== 'number') return setting;
+  return (address: string, hop: number) => hop < setting && (hop > 0 || !isPublicAddress(address));
+}
+
+export async function buildApp({ config, db, chain, logger = false, mailer }: BuildAppOptions) {
   const app = Fastify({
     logger,
-    trustProxy: config.trustProxy,
+    trustProxy: trustedProxies(config.trustProxy),
     bodyLimit: 1024 * 1024,
   }).withTypeProvider<ZodTypeProvider>();
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
 
-  const services = createServices({ config, db, chain, log: app.log });
+  const services = createServices({ config, db, chain, log: app.log, mailer });
 
   // The API serves JSON only; the CSP is relaxed so the Swagger UI at /docs can render.
   await app.register(helmet, {
@@ -55,6 +73,7 @@ export async function buildApp({ config, db, chain, logger = false }: BuildAppOp
     origin: config.corsOrigins,
     methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization'],
+    exposedHeaders: ['X-Total-Count', 'Link'],
   });
   await app.register(rateLimit, { global: false });
   await app.register(swagger, {
@@ -153,6 +172,10 @@ export async function buildApp({ config, db, chain, logger = false }: BuildAppOp
       .send({ error: { code: 'NOT_FOUND', message: `No route for ${request.method} ${request.url}` } }),
   );
 
+  app.addHook('preValidation', async (request) =>
+    assertStorableText(request.body, request.query, request.params),
+  );
+
   // Every route that accepts API keys documents the scope it needs.
   app.addHook('onRoute', (route) => {
     const scope = route.config?.apiKeyScope;
@@ -167,6 +190,8 @@ export async function buildApp({ config, db, chain, logger = false }: BuildAppOp
   await app.register(integrationRoutes(services));
   await app.register(lotRoutes(services));
   await app.register(containerRoutes(services));
+  await app.register(shipmentRoutes(services));
+  await app.register(epcisRoutes(services));
   await app.register(exportRoutes(services));
   await app.register(publicRoutes(services));
   await app.register(reportRoutes(services));

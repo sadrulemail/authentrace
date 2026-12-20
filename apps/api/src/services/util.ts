@@ -29,6 +29,11 @@ export function normalizeCountry(value: string | undefined | null): string | nul
   return /^[A-Z]{2}$/.test(code) && code !== 'XX' && code !== 'T1' ? code : null;
 }
 
+/** A LIKE pattern that finds `text` anywhere, taking its own wildcards literally. */
+export function likePattern(text: string): string {
+  return `%${text.replace(/[%_\\]/g, (char) => `\\${char}`)}%`;
+}
+
 /** Viewers can read; admins and operators can change things. */
 export function assertCanWrite(actor: Actor): void {
   if (actor.role === 'viewer') throw forbidden('Your account has read-only access.');

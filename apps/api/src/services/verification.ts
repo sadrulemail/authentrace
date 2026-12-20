@@ -16,6 +16,7 @@ import {
   type RiskAssessment,
   type RiskPolicy,
   type ScanSample,
+  type ScanTotals,
   type SignatureStatus,
 } from '@authentrace/core';
 import type { ChainGateway } from '../chain/index.js';
@@ -24,7 +25,7 @@ import type { KeyVault } from '../lib/crypto.js';
 import type { EventLedger, EventView } from './ledger.js';
 import type { Attributes } from './products.js';
 import { iso, isoOrNull, normalizeCountry } from './util.js';
-import type { WebhookService } from './webhooks.js';
+import type { Notifier } from './notifier.js';
 
 export interface VerifyInput {
   gtin: string;
@@ -102,7 +103,7 @@ export class VerificationService {
     private readonly vault: KeyVault,
     private readonly ledger: EventLedger,
     private readonly chain: ChainGateway,
-    private readonly webhooks: WebhookService,
+    private readonly notifier: Notifier,
     private readonly policy: Partial<RiskPolicy>,
   ) {}
 
@@ -138,7 +139,7 @@ export class VerificationService {
       : verifyItemCode(item.gtin, item.lot, item.serial, input.signature, item.public_key)
         ? 'valid'
         : 'invalid';
-    const history = await this.history(item.id);
+    const { history, totals } = await this.history(item.id, current.deviceHash);
     const genuine = signature !== 'invalid';
     const pin: PinStatus = genuine
       ? await this.checkPin(item, input.pin, current.deviceHash, now)
@@ -146,9 +147,10 @@ export class VerificationService {
     const journey = genuine ? await this.ledger.listForItem(this.db, item.id) : [];
 
     const readings = journey.flatMap((event) =>
-      typeof event.data.temperatureC === 'number'
-        ? [{ at: event.occurredAt, temperatureC: event.data.temperatureC }]
-        : [],
+      // Several readings in one captured event are kept as the highest and the lowest.
+      [event.data.temperatureC, event.data.temperatureMinC].flatMap((temperatureC) =>
+        typeof temperatureC === 'number' ? [{ at: event.occurredAt, temperatureC }] : [],
+      ),
     );
     const assessment = assessRisk({
       found: true,
@@ -169,6 +171,7 @@ export class VerificationService {
       now: current.at,
       current,
       history,
+      totals,
       policy: this.policy,
     });
     await this.recordScan(item.id, item, signature, assessment, current, context, item.lot_id);
@@ -285,25 +288,58 @@ export class VerificationService {
     return rows[0] ?? null;
   }
 
-  private async history(itemId: string): Promise<ScanSample[]> {
+  /**
+   * Earlier scans of a unit: totals over all of them, and the latest ones with a position (for
+   * the travel check). Scans whose signature did not match are somebody's forgery: they raise
+   * their own alert, but must not count against the genuine pack whose serial they copy. When a
+   * customer returned the unit, its history starts again with the next one.
+   */
+  private async history(
+    itemId: string,
+    deviceHash: string,
+  ): Promise<{ history: ScanSample[]; totals: ScanTotals }> {
+    const counted = `item_id = $1 AND signature_status <> 'invalid' AND created_at > COALESCE(
+      (SELECT max(e.created_at) FROM event_items ei JOIN events e ON e.id = ei.event_id
+       WHERE ei.item_id = $1 AND e.type = 'returned'), '-infinity')`;
+    const { rows: totals } = await this.db.query<{
+      scans: number;
+      devices: number;
+      first_at: Date | null;
+      on_this_device: number;
+    }>(
+      `SELECT count(*)::int AS scans, count(DISTINCT device_hash)::int AS devices, min(created_at) AS first_at,
+              count(*) FILTER (WHERE device_hash = $2)::int AS on_this_device
+       FROM scans WHERE ${counted}`,
+      [itemId, deviceHash],
+    );
     const { rows } = await this.db.query<{
       created_at: Date;
       device_hash: string;
       country: string | null;
-      lat: number | null;
-      lng: number | null;
+      lat: number;
+      lng: number;
     }>(
       `SELECT created_at, device_hash, country, lat, lng FROM scans
-       WHERE item_id = $1 ORDER BY created_at DESC LIMIT 500`,
+       WHERE ${counted} AND lat IS NOT NULL AND lng IS NOT NULL
+       ORDER BY created_at DESC LIMIT 500`,
       [itemId],
     );
-    return rows.map((row) => ({
-      at: iso(row.created_at),
-      deviceHash: row.device_hash,
-      country: row.country,
-      lat: row.lat,
-      lng: row.lng,
-    }));
+    const total = totals[0]!;
+    return {
+      totals: {
+        scans: total.scans,
+        distinctDevices: total.devices,
+        firstScannedAt: isoOrNull(total.first_at),
+        onThisDevice: total.on_this_device,
+      },
+      history: rows.map((row) => ({
+        at: iso(row.created_at),
+        deviceHash: row.device_hash,
+        country: row.country,
+        lat: row.lat,
+        lng: row.lng,
+      })),
+    };
   }
 
   /** The first correct PIN binds the unit to that device; a correct PIN from any other device means a copy. */
@@ -370,7 +406,7 @@ export class VerificationService {
       const { rows } = await tx.query<{ name: string }>('SELECT name FROM products WHERE gtin = $1', [
         code.gtin,
       ]);
-      await this.webhooks.publish(
+      await this.notifier.publish(
         tx,
         {
           type: 'scan.flagged',

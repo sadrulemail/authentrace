@@ -2,6 +2,7 @@ import type {
   ApiKeyScope,
   ContainerKind,
   ContainerStatus,
+  EmailTopic,
   EventLocation,
   EventPayload,
   EventType,
@@ -43,6 +44,8 @@ export interface User {
   lastLoginAt: string | null;
   mfaEnabled: boolean;
   mustChangePassword: boolean;
+  /** Platform events this person gets by email. Missing from sessions stored by an older version. */
+  emailTopics?: EmailTopic[];
   organization: Organization;
 }
 
@@ -211,6 +214,7 @@ export interface LotIntegrity {
     headMatches: boolean;
   };
   signerKeys: { valid: boolean; mismatches: string[] };
+  records: { valid: boolean; mismatches: string[] };
   anchors: {
     anchoredEvents: number;
     pendingEvents: number;
@@ -346,6 +350,8 @@ export interface Meta {
   version: string;
   verifyBaseUrl: string;
   chain: ChainInfo;
+  /** Whether the platform sends email: notifications and password links. */
+  email: boolean;
 }
 
 export interface ReportReceipt {
@@ -450,7 +456,62 @@ export interface ContainerSummary {
   createdAt: string;
   updatedAt: string;
   unpackedAt: string | null;
-  permissions: { ship: boolean; receive: boolean; unpack: boolean };
+  permissions: { ship: boolean; receive: boolean; cancelShipment: boolean; unpack: boolean };
+}
+
+/** Goods on their way between two partners: loose units of a lot, or a case or pallet. */
+export interface Shipment {
+  id: string;
+  kind: 'units' | ContainerKind;
+  containerId: string | null;
+  sscc: string | null;
+  from: { id: string; name: string };
+  to: { id: string; name: string };
+  units: number;
+  lots: Array<{
+    lotId: string;
+    lot: string;
+    gtin: string;
+    productName: string;
+    expiresOn: string | null;
+    recalled: boolean;
+    units: number;
+  }>;
+  shippedAt: string;
+  reference: string | null;
+  overdue: boolean;
+  permissions: { receive: boolean; cancel: boolean };
+}
+
+export interface ShipmentDetail extends Shipment {
+  serials: string[];
+}
+
+export interface ShipmentList {
+  total: number;
+  overdue: number;
+  overdueAfterDays: number;
+  shipments: Shipment[];
+}
+
+export interface ScanAnalytics {
+  days: number;
+  /** What one entry of `series` covers: a day, or a week that starts on a Monday. */
+  unit: 'day' | 'week';
+  from: string;
+  to: string;
+  totals: { total: number; flagged: number; devices: number; countries: number; units: number };
+  previous: { total: number; flagged: number };
+  series: Array<{ start: string; total: number; flagged: number }>;
+  countries: Array<{ country: string | null; total: number; flagged: number }>;
+  products: Array<{
+    productId: string | null;
+    gtin: string;
+    name: string | null;
+    total: number;
+    flagged: number;
+  }>;
+  reasons: Array<{ code: ReasonCode; scans: number }>;
 }
 
 export interface ContainerLot {

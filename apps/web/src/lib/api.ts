@@ -82,6 +82,14 @@ export async function api<T>(
   return (await response.json()) as T;
 }
 
+/** One page of a list that answers with a plain array and the number of matches in a header. */
+export async function apiPage<T>(path: string): Promise<{ items: T[]; total: number }> {
+  const response = await send(path, {});
+  const items = (await response.json()) as T[];
+  const total = Number(response.headers.get('X-Total-Count') ?? items.length);
+  return { items, total };
+}
+
 /** Downloads an authenticated response as a file. */
 export async function download(path: string, filename: string): Promise<void> {
   const response = await send(path, {});

@@ -2,7 +2,7 @@ import { normalizeGtin, type ProductCategory, type ProductLink } from '@authentr
 import { isUniqueViolation, type Queryable } from '../db/client.js';
 import type { Actor } from '../domain.js';
 import { conflict, forbidden, notFound, unprocessable } from '../lib/errors.js';
-import { assertCanWrite, iso, isoOrNull } from './util.js';
+import { assertCanWrite, iso, isoOrNull, likePattern } from './util.js';
 
 export type Attributes = Record<string, string | number | boolean>;
 
@@ -154,7 +154,15 @@ export class ProductService {
   }
 
   /** Manufacturers see their own catalogue; every other partner sees all products. */
-  async list(actor: Actor, filters: { category?: ProductCategory | undefined; search?: string | undefined }) {
+  async list(
+    actor: Actor,
+    filters: {
+      category?: ProductCategory | undefined;
+      search?: string | undefined;
+      limit: number;
+      offset: number;
+    },
+  ): Promise<{ total: number; products: ProductView[] }> {
     const params: unknown[] = [];
     const where: string[] = [];
     if (actor.orgType === 'manufacturer') {
@@ -165,15 +173,22 @@ export class ProductService {
       params.push(filters.category);
       where.push(`p.category = $${params.length}`);
     }
-    if (filters.search) {
-      params.push(`%${filters.search.replace(/[%_\\]/g, (char) => `\\${char}`)}%`);
+    const search = filters.search?.trim();
+    if (search) {
+      params.push(likePattern(search));
       where.push(`(p.name ILIKE $${params.length} OR p.gtin LIKE $${params.length})`);
     }
-    const { rows } = await this.db.query<ProductRow>(
-      `${SELECT} ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY p.created_at DESC LIMIT 500`,
+    const condition = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const { rows: totals } = await this.db.query<{ total: number }>(
+      `SELECT count(*)::int AS total FROM products p ${condition}`,
       params,
     );
-    return rows.map(toView);
+    const { rows } = await this.db.query<ProductRow>(
+      `${SELECT} ${condition}
+       ORDER BY p.created_at DESC, p.id LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, filters.limit, filters.offset],
+    );
+    return { total: totals[0]?.total ?? 0, products: rows.map(toView) };
   }
 
   async get(actor: Actor, id: string): Promise<ProductView> {

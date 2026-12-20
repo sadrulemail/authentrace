@@ -30,6 +30,8 @@ const CBV_MAPPING: Record<EventType, { action: Action; bizStep: string; disposit
   recalled: { action: 'OBSERVE', bizStep: 'holding', disposition: 'recalled' },
   packed: { action: 'ADD', bizStep: 'packing', disposition: 'in_progress' },
   unpacked: { action: 'DELETE', bizStep: 'unpacking' },
+  shipment_cancelled: { action: 'OBSERVE', bizStep: 'void_shipping', disposition: 'in_progress' },
+  returned: { action: 'OBSERVE', bizStep: 'receiving', disposition: 'returned' },
 };
 
 /** Packing and unpacking: an AggregationEvent between a case or pallet (SSCC) and its units. */
@@ -41,6 +43,9 @@ export const EPCIS_CONTEXT = [
 ] as const;
 
 const orgUri = (id: string) => `urn:authentrace:org:${id}`;
+
+/** The CBV business step an event type is exported with. */
+export const epcisBizStep = (type: EventType): string => CBV_MAPPING[type].bizStep;
 
 export function sgtinDigitalLink(gtin: string, serial: string): string {
   return `https://id.gs1.org/01/${gtin}/21/${encodeURIComponent(serial)}`;
@@ -79,7 +84,15 @@ export function toEpcisEvent(event: EpcisSourceEvent): Record<string, unknown> {
   }
   if (typeof payload.data.temperatureC === 'number') {
     epcisEvent.sensorElementList = [
-      { sensorReport: [{ type: 'gs1:Temperature', value: payload.data.temperatureC, uom: 'CEL' }] },
+      {
+        sensorReport: [
+          { type: 'gs1:Temperature', value: payload.data.temperatureC, uom: 'CEL' },
+          // Captured from several readings: the lowest as well.
+          ...(typeof payload.data.temperatureMinC === 'number'
+            ? [{ type: 'gs1:Temperature', value: payload.data.temperatureMinC, uom: 'CEL' }]
+            : []),
+        ],
+      },
     ];
   }
   if (sscc && !aggregation) epcisEvent['authentrace:sscc'] = sscc;
@@ -101,5 +114,24 @@ export function toEpcisDocument(
     schemaVersion: '2.0',
     creationDate: createdAt,
     epcisBody: { eventList: events.map(toEpcisEvent) },
+  };
+}
+
+/** Events as the answer to an EPCIS 2.0 query. */
+export function toEpcisQueryDocument(
+  events: readonly EpcisSourceEvent[],
+  createdAt: string,
+): Record<string, unknown> {
+  return {
+    '@context': EPCIS_CONTEXT,
+    type: 'EPCISQueryDocument',
+    schemaVersion: '2.0',
+    creationDate: createdAt,
+    epcisBody: {
+      queryResults: {
+        queryName: 'SimpleEventQuery',
+        resultsBody: { eventList: events.map(toEpcisEvent) },
+      },
+    },
   };
 }

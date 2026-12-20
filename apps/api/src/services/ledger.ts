@@ -21,6 +21,9 @@ export interface LockedLot {
   lot: string;
   status: 'active' | 'recalled';
   manufacturerId: string;
+  /** Dates `YYYY-MM-DD`. */
+  manufacturedOn: string;
+  expiresOn: string | null;
   headHash: Hex;
 }
 
@@ -71,10 +74,7 @@ export interface EventView {
 interface EventRow {
   id: string;
   seq: number;
-  type: EventType;
-  occurred_at: Date;
   created_at: Date;
-  item_count: number;
   payload: EventPayload;
   hash: Hex;
   prev_hash: Hex;
@@ -98,16 +98,18 @@ interface EventRow {
   anchored_at: Date | null;
 }
 
+// The parties come from the signed payload, not from the event's own columns: those are copies for
+// searching, and only the payload is covered by the hash and the signature.
 const EVENT_SELECT = `
-  SELECT e.id, e.seq, e.type, e.occurred_at, e.created_at, e.item_count, e.payload, e.hash, e.prev_hash,
+  SELECT e.id, e.seq, e.created_at, e.payload, e.hash, e.prev_hash,
          e.signature, e.merkle_proof,
          ao.id AS actor_id, ao.name AS actor_name, ao.type AS actor_type, ao.public_key AS actor_public_key,
          ro.id AS recipient_id, ro.name AS recipient_name, ro.type AS recipient_type,
          a.id AS anchor_id, a.merkle_root, a.status AS anchor_status, a.network, a.chain_id,
          a.contract_address, a.tx_hash, a.block_number, a.created_at AS anchored_at
   FROM events e
-  JOIN organizations ao ON ao.id = e.actor_org_id
-  LEFT JOIN organizations ro ON ro.id = e.recipient_org_id
+  JOIN organizations ao ON ao.id = (e.payload -> 'actor' ->> 'id')::uuid
+  LEFT JOIN organizations ro ON ro.id = (e.payload -> 'recipient' ->> 'id')::uuid
   LEFT JOIN anchors a ON a.id = e.anchor_id`;
 
 /**
@@ -180,6 +182,35 @@ export class EventLedger {
     return rows.map((row) => this.toView(row));
   }
 
+  /**
+   * Hashes of events whose searchable columns or unit links no longer say what the signed payload
+   * says. The hash chain covers the payload only, so this is what catches a relabelled event.
+   */
+  async mismatches(db: Queryable, lotId: string): Promise<Hex[]> {
+    const { rows } = await db.query<{ hash: Hex }>(
+      `SELECT e.hash FROM events e
+       JOIN batches b ON b.id = e.batch_id
+       JOIN products p ON p.id = b.product_id
+       WHERE e.batch_id = $1 AND (
+         e.type IS DISTINCT FROM e.payload ->> 'type'
+         OR e.payload ->> 'gtin' IS DISTINCT FROM p.gtin::text
+         OR e.payload ->> 'lot' IS DISTINCT FROM b.lot
+         OR e.actor_org_id::text IS DISTINCT FROM e.payload -> 'actor' ->> 'id'
+         OR e.recipient_org_id::text IS DISTINCT FROM e.payload -> 'recipient' ->> 'id'
+         OR e.occurred_at IS DISTINCT FROM (e.payload ->> 'occurredAt')::timestamptz
+         OR e.prev_hash IS DISTINCT FROM e.payload ->> 'prevHash'
+         OR e.item_count <> jsonb_array_length(e.payload -> 'serials')
+         OR e.item_count <> (SELECT count(*) FROM event_items ei WHERE ei.event_id = e.id)
+         OR EXISTS (
+           SELECT i.serial FROM event_items ei JOIN items i ON i.id = ei.item_id
+           WHERE ei.event_id = e.id AND i.batch_id = e.batch_id
+           EXCEPT SELECT jsonb_array_elements_text(e.payload -> 'serials'))
+       ) ORDER BY e.seq`,
+      [lotId],
+    );
+    return rows.map((row) => row.hash);
+  }
+
   async listForItem(db: Queryable, itemId: string): Promise<EventView[]> {
     const { rows } = await db.query<EventRow>(
       `${EVENT_SELECT} JOIN event_items ei ON ei.event_id = e.id WHERE ei.item_id = $1 ORDER BY e.seq`,
@@ -192,8 +223,8 @@ export class EventLedger {
     return {
       id: row.id,
       seq: row.seq,
-      type: row.type,
-      occurredAt: iso(row.occurred_at),
+      type: row.payload.type,
+      occurredAt: row.payload.occurredAt,
       recordedAt: iso(row.created_at),
       actor: {
         id: row.actor_id,
@@ -205,7 +236,7 @@ export class EventLedger {
         row.recipient_id && row.recipient_name && row.recipient_type
           ? { id: row.recipient_id, name: row.recipient_name, type: row.recipient_type }
           : null,
-      itemCount: row.item_count,
+      itemCount: row.payload.serials.length,
       location: row.payload.location,
       data: row.payload.data,
       hash: row.hash,

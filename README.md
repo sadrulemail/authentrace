@@ -87,6 +87,9 @@ phone checks all of it, in English or Bangla, without having to trust anyone.
   code and a printable label sheet (QR code + scratch-off PIN).
 - **Custody chain**: manufactured → shipped → received → stored → inspected → sold, recorded by each
   partner with time, place, temperature and references. Custody only passes on receipt.
+- **Shipments**: one page for what is on its way in and out. Receive all of it or the part that
+  arrived, take back what was never delivered, and see what is overdue.
+- **Customer returns**: a retailer takes a sold unit back into stock, as a signed record.
 - **Cases and pallets (SSCC)**: pack units into a case or pallet that gets an SSCC from your GS1
   Company Prefix, print a 4×6 in logistic label with a GS1 Digital Link QR code, then ship, receive
   or unpack it in one step. Every lot inside gets its own signed event, and EPCIS exports show
@@ -95,7 +98,9 @@ phone checks all of it, in English or Bangla, without having to trust anyone.
 - **Digital Product Passport** templates per category: active ingredients and storage for medicines;
   fibre composition, recycled content and care for garments; ingredients, allergens and cold chain
   for food.
-- **GS1 EPCIS 2.0 export** (JSON-LD) of any lot, for buyers, auditors and regulators.
+- **GS1 EPCIS 2.0** (JSON-LD) both ways: partners' ERP and warehouse systems send their events to
+  `/v1/epcis/capture`, read them back with `/v1/epcis/events`, and any lot exports as one document for
+  buyers, auditors and regulators.
 - **FSMA 204 sortable spreadsheet**: transformation, shipping and receiving events with their key
   data elements, as the CSV the US FDA can request within 24 hours under the Food Traceability Rule.
 
@@ -110,6 +115,7 @@ phone checks all of it, in English or Bangla, without having to trust anyone.
 - **Recalls** in one click: every unit verifies as _Recalled_ at once, and the recall is published
   on-chain.
 - **Alerts** for manufacturers, current holders and regulators, with location, device and reason.
+- **Scan analytics**: where and when people check your products, and why scans were flagged.
 
 ### Blockchain anchoring, done properly
 
@@ -130,7 +136,9 @@ phone checks all of it, in English or Bangla, without having to trust anyone.
   deactivate accounts. Security-relevant actions go to an append-only security log.
 - **Organisation API keys** for ERP, WMS and label printer integrations, limited to scopes (read,
   print labels, record events, recall and more), shown once and stored only as keyed hashes.
-- **Webhooks** for flagged scans, consumer reports and recalls, signed as the
+- **Email**: each person chooses which recalls, shipments, reports and flagged scans to hear about; a
+  forgotten password is reset with a link that works once. Any SMTP server will do.
+- **Webhooks** for flagged scans, consumer reports, recalls and shipments, signed as the
   [Standard Webhooks](https://github.com/standard-webhooks/standard-webhooks/blob/main/spec/standard-webhooks.md)
   specification describes, sent from a transactional outbox with retries over about three days,
   and guarded against server-side request forgery.
@@ -142,7 +150,7 @@ phone checks all of it, in English or Bangla, without having to trust anyone.
 | **Pharmaceuticals** | Falsified medicines, recalls, DSCSA / EU FMD / DGDA serialisation | Serialised GTIN + lot + serial, verification at the pharmacy counter, expiry checks, instant recalls |
 | **Garments**        | Proof of origin and composition for EU buyers, DPP                | Textile passport (fibre, recycled content, care, repair), export journey, market-diversion alerts    |
 | **Food**            | Cold chain, freshness, FSMA 204 traceability                      | Temperatures on every handover, excursion warnings to consumers, FSMA 204 sortable spreadsheet       |
-| **Exporters**       | Buyers ask for verifiable provenance and standard data            | EPCIS 2.0 export, partner portal for importers, signed records any buyer can verify                  |
+| **Exporters**       | Buyers ask for verifiable provenance and standard data            | EPCIS 2.0 capture and export, portal for importers, signed records any buyer can verify              |
 
 ## How it works
 
@@ -290,6 +298,9 @@ in [`.env.example`](.env.example). The ones you will touch first:
 | `RATE_LIMIT_VERIFY`          | `30`                    | Verifications per minute per IP                                          |
 | `RATE_LIMIT_REPORT`          | `5`                     | Consumer problem reports per minute per IP                               |
 | `WEBHOOK_TIMEOUT_SECONDS`    | `15`                    | How long a webhook endpoint has to answer                                |
+| `SMTP_URL`, `EMAIL_FROM`     |                         | Mail server and sender: turn on email and password reset by link         |
+| `SHIPMENT_OVERDUE_DAYS`      | `7`                     | Days after which a shipment counts as overdue                            |
+| `TRUST_PROXY`                | `false`                 | How many reverse proxies stand in front of the API                       |
 | `SEED_DEMO_DATA`             | `false`                 | Load the demo data into an empty database                                |
 
 ### Deploying the registry to a public chain
@@ -351,7 +362,8 @@ pnpm test:contracts   # Foundry unit and fuzz tests (requires Foundry)
   tamper detection with the database triggers disabled, visibility between partners, rate limits
   and configuration guards; two-factor sign-in, lockout and team management; consumer reports;
   the GS1 resolver; API key scopes and webhook signing, retries and SSRF guards; packing, shipping
-  and unpacking cases; and the FSMA 204 spreadsheet.
+  and unpacking cases; the FSMA 204 spreadsheet; shipments, returns, email and password reset; scan
+  analytics; EPCIS capture and queries; and a regression test for every bug fixed.
 - **Web**: the in-browser audit (including tampered records, forged signatures and wrong proofs),
   code parsing and serial ranges.
 - **Contract**: roles and operator rotation, anchoring, recalls, proof verification against a vector
@@ -363,7 +375,6 @@ Run `pnpm check` before pushing; `docker compose build` checks the images.
 
 - Hardware-backed or partner-held signing keys (HSM / KMS, WebAuthn)
 - Single sign-on (OIDC, SAML) and passkeys for the portal
-- EPCIS 2.0 capture interface for partners' existing systems
 - Nested aggregation (cases on pallets) and GS1-128 barcodes on logistic labels
 - Full FSMA 204 location descriptions (street address and phone number per location)
 - Offline-first scanning for field inspectors

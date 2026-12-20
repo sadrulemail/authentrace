@@ -1,5 +1,14 @@
 import { Blocks, Hourglass, MapPin, ShieldCheck, Thermometer } from 'lucide-react';
-import { countryName, formatDateTime, formatNumber, formatValue, humanize, shortHash } from '../lib/format';
+import {
+  countryName,
+  formatDateTime,
+  formatNumber,
+  formatValue,
+  humanize,
+  shortHash,
+  TEMPERATURE_KEYS,
+  temperatureReadings,
+} from '../lib/format';
 import { ENGLISH, useI18n } from '../lib/i18n';
 import type { LedgerEvent } from '../lib/types';
 import { EVENT_ICON } from './domain';
@@ -36,13 +45,16 @@ export function Timeline({ events, tempRange, technical = false, localized = fal
       {ordered.map((event, index) => {
         const Icon = EVENT_ICON[event.type];
         const last = index === ordered.length - 1;
-        const temperature = typeof event.data.temperatureC === 'number' ? event.data.temperatureC : null;
-        const outOfRange =
-          temperature !== null &&
-          ((typeof min === 'number' && temperature < min) || (typeof max === 'number' && temperature > max));
+        const readings = temperatureReadings(event.data);
+        const outOfRange = readings.some(
+          (reading) =>
+            (typeof min === 'number' && reading < min) || (typeof max === 'number' && reading > max),
+        );
         const extraData = Object.entries(event.data).filter(
           ([key, value]) =>
-            key !== 'temperatureC' && value !== null && (technical || PUBLIC_DATA_KEYS.includes(key)),
+            !TEMPERATURE_KEYS.includes(key) &&
+            value !== null &&
+            (technical || PUBLIC_DATA_KEYS.includes(key)),
         );
 
         return (
@@ -82,9 +94,11 @@ export function Timeline({ events, tempRange, technical = false, localized = fal
               )}
 
               <div className="mt-2 flex flex-wrap gap-1.5">
-                {temperature !== null && (
+                {readings.length > 0 && (
                   <Badge tone={outOfRange ? 'rose' : 'sky'} icon={Thermometer}>
-                    {t('event.temperature', { value: formatNumber(temperature, lang) })}
+                    {t('event.temperature', {
+                      value: readings.map((reading) => formatNumber(reading, lang)).join(' … '),
+                    })}
                     {outOfRange && ` · ${t('event.outOfRange', { range: rangeText(min, max) })}`}
                   </Badge>
                 )}

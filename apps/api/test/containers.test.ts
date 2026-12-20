@@ -236,6 +236,7 @@ describe('packing, shipping and receiving a pallet', () => {
       facility: 'Plant 2, Gazipur',
       originCountry: 'BD',
       targetMarket: 'BD',
+      serialPrefix: 'PAL',
     });
     expect(created.status).toBe(201);
     lotId = created.body.id;
@@ -245,7 +246,7 @@ describe('packing, shipping and receiving a pallet', () => {
     const pack = (who: Account, body: unknown) => as(who).post('/v1/containers', body);
     expect((await pack('riverstone', { contents: [] })).status).toBe(400);
     expect(
-      (await pack('riverstone', { contents: [{ lotId, serials: ['SN000001'], quantity: 2 }] })).status,
+      (await pack('riverstone', { contents: [{ lotId, serials: ['PAL000001'], quantity: 2 }] })).status,
     ).toBe(400);
     expect((await pack('riverstone', { contents: [{ lotId }, { lotId, quantity: 1 }] })).status).toBe(400);
     expect((await pack('regulator', { contents: [{ lotId }] })).status).toBe(403);
@@ -274,7 +275,7 @@ describe('packing, shipping and receiving a pallet', () => {
       custodian: { id: org.riverstone },
       permissions: { ship: true, unpack: true },
     });
-    expect(packed.body.contents[0].serials).toEqual(['SN000001', 'SN000002', 'SN000003', 'SN000004']);
+    expect(packed.body.contents[0].serials).toEqual(['PAL000001', 'PAL000002', 'PAL000003', 'PAL000004']);
     palletId = packed.body.id;
     // The 4 units in the pallet (in stock) are no longer loose.
     const packable = (await as('riverstone').get('/v1/lots?packable=true')).body;
@@ -288,7 +289,7 @@ describe('packing, shipping and receiving a pallet', () => {
     });
     expect(loose.status).toBe(201);
     expect(loose.body.itemCount).toBe(6);
-    expect((await unit(lotId, 'SN000001')).status).toBe('commissioned');
+    expect((await unit(lotId, 'PAL000001')).status).toBe('commissioned');
 
     expect(
       (await as('riverstone').post(`/v1/containers/${palletId}/ship`, { recipientOrgId: org.riverstone }))
@@ -308,18 +309,18 @@ describe('packing, shipping and receiving a pallet', () => {
     const looseIn = await as('delta').post(`/v1/lots/${lotId}/events`, { type: 'received' });
     expect(looseIn.body.itemCount).toBe(6);
     expect((await as('delta').post(`/v1/containers/${palletId}/receive`)).status).toBe(200);
-    expect(await unit(lotId, 'SN000004')).toMatchObject({ status: 'in_stock', custodian_org_id: org.delta });
+    expect(await unit(lotId, 'PAL000004')).toMatchObject({ status: 'in_stock', custodian_org_id: org.delta });
   });
 
   it('closes a case whose last unit is decommissioned', async () => {
     const single = await as('delta').post('/v1/containers', {
-      contents: [{ lotId, serials: ['SN000005'] }],
+      contents: [{ lotId, serials: ['PAL000005'] }],
     });
     expect(single.status).toBe(201);
     expect(single.body.sscc).toBe(buildSscc(0, '0200004', 2));
     const destroyed = await as('delta').post(`/v1/lots/${lotId}/events`, {
       type: 'decommissioned',
-      serials: ['SN000005'],
+      serials: ['PAL000005'],
       data: { reason: 'Crushed in handling' },
     });
     expect(destroyed.status).toBe(201);

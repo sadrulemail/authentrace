@@ -68,16 +68,23 @@ https://verify.example.com/01/00200001000010/10/NPC-2611A/21/SN000001?sig=<Ed255
 
 Every change in a unit's life is an event. Events follow GS1 EPCIS 2.0 / CBV 2.0 business steps.
 
-| Event            | Who may record it                           | Effect on units                    |
-| ---------------- | ------------------------------------------- | ---------------------------------- |
-| `commissioned`   | Manufacturer (when registering a lot)       | Units exist, held by manufacturer  |
-| `shipped`        | Current custodian                           | In transit to the named recipient  |
-| `received`       | The recipient of a shipment                 | Custody passes to the recipient    |
-| `stored`         | Current custodian                           | No status change                   |
-| `inspected`      | Custodian or regulator                      | No status change (pass/fail noted) |
-| `sold`           | Retailer holding the unit                   | Sold to a consumer                 |
-| `decommissioned` | Custodian or regulator                      | Code must never be seen again      |
-| `recalled`       | Manufacturer or regulator (recall endpoint) | Every unit of the lot recalled     |
+| Event                | Who may record it                           | Effect on units                             |
+| -------------------- | ------------------------------------------- | ------------------------------------------- |
+| `commissioned`       | Manufacturer (when registering a lot)       | Units exist, held by manufacturer           |
+| `shipped`            | Current custodian                           | In transit to the named recipient           |
+| `shipment_cancelled` | The sender, until the goods arrive          | Back in the sender's stock                  |
+| `received`           | The recipient of a shipment                 | Custody passes to the recipient             |
+| `stored`             | Current custodian                           | No status change                            |
+| `inspected`          | Custodian or regulator                      | No status change (pass/fail noted)          |
+| `sold`               | Retailer holding the unit                   | Sold to a consumer                          |
+| `returned`           | The retailer that sold the unit             | Back in stock; scan history and PIN restart |
+| `decommissioned`     | Custodian or regulator                      | Code must never be seen again               |
+| `recalled`           | Manufacturer or regulator (recall endpoint) | Every unit of the lot recalled              |
+
+Events reach the ledger through the portal, the JSON API or an EPCIS 2.0 document
+(`services/epcis-capture.ts`). All of them end in the same `CustodyService`, so one set of rules
+applies. An EPCIS document locks every lot it touches first, in id order, and is recorded in one
+transaction; the partner's event ids are kept in `epcis_captures`, which makes a repeat harmless.
 
 ### Hashing and signing
 
@@ -92,8 +99,8 @@ signature = Ed25519( "authentrace/event/v1" + hash, actor's secret key )
   first). Removing, reordering or editing an event breaks every later link.
 - **Domain separation.** Event and item signatures use different prefixes, so one can never be
   replayed as the other.
-- **Append-only storage.** PostgreSQL triggers reject updates to an event's payload, hash,
-  signature or link, and reject deletes from `events`, `event_items` and `anchors`.
+- **Append-only storage.** PostgreSQL triggers reject updates to a recorded event (only its anchor
+  is added, once), and reject deletes and truncates of `events`, `event_items` and `anchors`.
 - **No forks.** Recording an event locks the lot row (`SELECT … FOR UPDATE`), so two partners
   writing at once cannot both extend the same head.
 
@@ -205,6 +212,14 @@ flowchart LR
   addresses (loopback, private, CGNAT, link-local, multicast, reserved, NAT64, 6to4 and Teredo,
   and IPv4-mapped IPv6 forms), which also defeats DNS rebinding. Redirects are not followed.
 
+## Email
+
+With `SMTP_URL` set, the same events reach people by email. `Notifier` writes webhook messages and
+emails in the transaction of the change; `EmailService` sends them from its own outbox (`emails`)
+with the same lease, up to five retries over about eight hours, and removes the text of a finished
+message. Each user picks topics (`users.email_topics`). Flagged scans and consumer reports send at
+most one email an hour per product, and nothing an anonymous visitor typed is repeated in an email.
+
 ## Cases and pallets
 
 A case or pallet (`containers`) has an SSCC built from its packer's GS1 Company Prefix and a
@@ -235,6 +250,8 @@ erDiagram
   organizations ||--o{ api_keys : issues
   organizations ||--o{ webhooks : subscribes
   webhooks ||--o{ webhook_deliveries : sends
+  users ||--o{ emails : "are sent"
+  organizations ||--o{ epcis_captures : "sent in"
 ```
 
 `batches` is the database name for lots. `settings` holds platform state such as the registry
@@ -246,7 +263,7 @@ versioned migrations at start-up.
 | Standard or regulation              | How AuthenTrace supports it                                                          |
 | ----------------------------------- | ------------------------------------------------------------------------------------ |
 | GS1 Digital Link, Sunrise 2027      | QR codes are Digital Link URIs carrying GTIN, lot and serial                         |
-| GS1 EPCIS 2.0 / CBV 2.0             | Event model follows CBV business steps; `GET /v1/lots/:id/epcis` exports JSON-LD     |
+| GS1 EPCIS 2.0 / CBV 2.0             | Event model follows CBV business steps; JSON-LD capture, queries and export          |
 | GS1 Digital Link resolver           | `linkType` redirects, RFC 9264 linksets, `/.well-known/gs1resolver`                  |
 | GS1 SSCC (AI 00)                    | Cases and pallets with SSCCs, Digital Link labels, EPCIS aggregation events          |
 | Standard Webhooks                   | Signed webhook messages with ids and timestamps, secret rotation                     |

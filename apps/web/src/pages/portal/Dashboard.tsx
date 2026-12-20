@@ -1,6 +1,6 @@
 import { VERDICTS } from '@authentrace/core';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowRight, Bell, Blocks, Boxes, Inbox, Package, ScanLine, ShieldCheck } from 'lucide-react';
+import { ArrowRight, Bell, Blocks, Boxes, Inbox, Package, ScanLine, ShieldCheck, Truck } from 'lucide-react';
 import { Link } from 'react-router';
 import { EVENT_ICON, ITEM_STATUS_STYLE, VERDICT_STYLE, VerdictBadge } from '../../components/domain';
 import { ScanChart } from '../../components/ScanChart';
@@ -9,13 +9,18 @@ import { api } from '../../lib/api';
 import { useUser } from '../../lib/auth';
 import { formatNumber, plural, timeAgo } from '../../lib/format';
 import { ENGLISH } from '../../lib/i18n';
-import type { Stats } from '../../lib/types';
+import type { ShipmentList, Stats } from '../../lib/types';
 
 export default function Dashboard() {
   const user = useUser();
   const stats = useQuery({
     queryKey: ['stats'],
     queryFn: () => api<Stats>('/v1/stats'),
+    refetchInterval: 60_000,
+  });
+  const incoming = useQuery({
+    queryKey: ['shipments', 'incoming', 'summary'],
+    queryFn: () => api<ShipmentList>('/v1/shipments?direction=incoming&limit=1'),
     refetchInterval: 60_000,
   });
 
@@ -41,6 +46,20 @@ export default function Dashboard() {
           <span>
             <span className="font-semibold">{plural(data.reports.open, 'consumer report')}</span> waiting for
             a response{data.reports.new > 0 && `, ${formatNumber(data.reports.new)} not yet looked at`}.
+          </span>
+          <ArrowRight className="ml-auto size-4 shrink-0" aria-hidden />
+        </Link>
+      )}
+
+      {incoming.data && incoming.data.total > 0 && (
+        <Link
+          to="/app/shipments"
+          className="mb-6 flex items-center gap-3 rounded-xl bg-teal-50 p-4 text-sm text-teal-900 ring-1 ring-teal-200 transition-colors hover:bg-teal-100"
+        >
+          <Truck className="size-5 shrink-0 text-teal-700" aria-hidden />
+          <span>
+            <span className="font-semibold">{plural(incoming.data.total, 'shipment')}</span> on the way to you
+            {incoming.data.overdue > 0 && `, ${formatNumber(incoming.data.overdue)} overdue`}.
           </span>
           <ArrowRight className="ml-auto size-4 shrink-0" aria-hidden />
         </Link>
@@ -73,7 +92,18 @@ export default function Dashboard() {
       </div>
 
       <div className="mt-6 grid grid-cols-1 gap-6 xl:grid-cols-3">
-        <Card title="Verifications, last 14 days" className="xl:col-span-2">
+        <Card
+          title="Verifications, last 14 days"
+          className="xl:col-span-2"
+          actions={
+            <Link
+              to="/app/analytics"
+              className="inline-flex items-center gap-1 text-sm font-medium text-teal-700 hover:underline"
+            >
+              Analytics <ArrowRight className="size-4" aria-hidden />
+            </Link>
+          }
+        >
           {data.scans.total === 0 ? (
             <EmptyState icon={ScanLine} title="No verifications yet">
               Scans appear here once consumers check your products.

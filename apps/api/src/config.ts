@@ -1,9 +1,38 @@
+import { isIP } from 'node:net';
 import { z } from 'zod';
 
 /** Anvil's first test account: published in Foundry's docs, so anyone can spend from it. Local chains only. */
 export const ANVIL_DEV_PRIVATE_KEY = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
 
 const flag = z.enum(['true', 'false', '1', '0']).transform((value) => value === 'true' || value === '1');
+
+function isAddressOrRange(value: string): boolean {
+  const [address = '', bits, ...rest] = value.split('/');
+  const version = isIP(address);
+  if (!version || rest.length > 0) return false;
+  return bits === undefined || (/^\d{1,3}$/.test(bits) && Number(bits) <= (version === 4 ? 32 : 128));
+}
+
+/**
+ * Which hops of X-Forwarded-For to believe. A proxy appends the address it saw to whatever the
+ * client sent, so only the last entries are trustworthy: believing all of them would let a client
+ * pick its own address and walk around every rate limit. `true` therefore means one proxy.
+ */
+const trustProxy = z.string().transform((value, ctx): false | number | string[] => {
+  if (value === 'false' || value === '0') return false;
+  if (value === 'true') return 1;
+  if (/^[1-9]\d?$/.test(value)) return Number(value);
+  const proxies = value
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  if (proxies.length > 0 && proxies.every(isAddressOrRange)) return proxies;
+  ctx.addIssue({
+    code: 'custom',
+    message: 'must be true, false, a number of proxies, or a list of IP addresses and CIDR ranges',
+  });
+  return z.NEVER;
+});
 
 const EnvSchema = z
   .object({
@@ -24,7 +53,7 @@ const EnvSchema = z
     PUBLIC_VERIFY_URL: z.url().default('http://localhost:5173'),
     PUBLIC_API_URL: z.url().default('http://localhost:4000'),
     CORS_ORIGINS: z.string().default('http://localhost:5173'),
-    TRUST_PROXY: flag.default(false),
+    TRUST_PROXY: trustProxy.default(false),
     GEO_COUNTRY_HEADER: z.string().optional(),
 
     CHAIN_MODE: z.enum(['disabled', 'evm']).default('disabled'),
@@ -56,6 +85,13 @@ const EnvSchema = z
     WEBHOOK_TIMEOUT_SECONDS: z.coerce.number().int().min(1).max(30).default(15),
     WEBHOOK_ALLOW_PRIVATE_NETWORKS: flag.default(false),
 
+    SMTP_URL: z
+      .url({ protocol: /^smtps?$/, error: 'must look like smtps://user:password@smtp.example.com' })
+      .optional(),
+    EMAIL_FROM: z.string().optional(),
+    EMAIL_INTERVAL_SECONDS: z.coerce.number().int().min(0).default(10),
+    SHIPMENT_OVERDUE_DAYS: z.coerce.number().int().min(1).max(365).default(7),
+
     SEED_DEMO_DATA: flag.default(false),
   })
   .superRefine((env, ctx) => {
@@ -71,6 +107,13 @@ const EnvSchema = z
         code: 'custom',
         path: ['REGISTRY_ADDRESS'],
         message: 'is required when CHAIN_MODE=evm, unless CHAIN_AUTO_DEPLOY=true',
+      });
+    }
+    if (env.SMTP_URL && !env.EMAIL_FROM) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['EMAIL_FROM'],
+        message: 'is required when SMTP_URL is set, e.g. AuthenTrace <no-reply@example.com>',
       });
     }
     if (env.NODE_ENV === 'production' && /change[-_]?me/i.test(env.JWT_SECRET)) {
@@ -106,7 +149,8 @@ export interface Config {
   publicVerifyUrl: string;
   publicApiUrl: string;
   corsOrigins: string[];
-  trustProxy: boolean;
+  /** False, the number of proxies in front, or their addresses. */
+  trustProxy: false | number | string[];
   geoCountryHeader: string | undefined;
   chain: {
     mode: Env['CHAIN_MODE'];
@@ -124,6 +168,9 @@ export interface Config {
   /** Requests per minute per client IP. */
   rateLimit: { verify: number; login: number; report: number };
   webhooks: { intervalSeconds: number; timeoutSeconds: number; allowPrivateNetworks: boolean };
+  /** Without an SMTP server the platform sends no email. */
+  email: { smtp: { smtpUrl: string; from: string } | null; intervalSeconds: number };
+  shipmentOverdueDays: number;
   seedDemoData: boolean;
 }
 
@@ -170,6 +217,11 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): Config {
       timeoutSeconds: env.WEBHOOK_TIMEOUT_SECONDS,
       allowPrivateNetworks: env.WEBHOOK_ALLOW_PRIVATE_NETWORKS,
     },
+    email: {
+      smtp: env.SMTP_URL && env.EMAIL_FROM ? { smtpUrl: env.SMTP_URL, from: env.EMAIL_FROM } : null,
+      intervalSeconds: env.EMAIL_INTERVAL_SECONDS,
+    },
+    shipmentOverdueDays: env.SHIPMENT_OVERDUE_DAYS,
     seedDemoData: env.SEED_DEMO_DATA,
   };
 }

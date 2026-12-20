@@ -1,12 +1,22 @@
 import { randomInt } from 'node:crypto';
+import { EMAIL_TOPICS, type EmailTopic } from '@authentrace/core';
 import QRCode from 'qrcode';
 import type { Database, Queryable } from '../db/client.js';
 import { isUniqueViolation } from '../db/client.js';
 import type { Actor, UserRole } from '../domain.js';
 import { hashPassword, verifyPassword, type KeyVault } from '../lib/crypto.js';
-import { AppError, conflict, forbidden, notFound, unauthorized, unprocessable } from '../lib/errors.js';
+import {
+  AppError,
+  badRequest,
+  conflict,
+  forbidden,
+  notFound,
+  unauthorized,
+  unprocessable,
+} from '../lib/errors.js';
 import { generateTotpSecret, otpauthUri, verifyTotp } from '../lib/totp.js';
 import type { AuditAction, AuditLog } from './audit.js';
+import type { EmailService } from './emails.js';
 import type { OrganizationService, OrganizationView } from './organizations.js';
 import { iso, isoOrNull } from './util.js';
 
@@ -14,6 +24,10 @@ export const PASSWORD_MIN_LENGTH = 10;
 /** Consecutive failed passwords or codes before an account is locked for LOCK_MINUTES. */
 export const MAX_FAILED_LOGINS = 5;
 const LOCK_MINUTES = 15;
+const PASSWORD_RESET_PURPOSE = 'password-reset';
+const PASSWORD_RESET_TTL_MINUTES = 30;
+/** One link in this time, so nobody can fill a mailbox by asking over and over. */
+const PASSWORD_RESET_QUIET_MINUTES = 5;
 const MFA_CHALLENGE_PURPOSE = 'mfa-challenge';
 const MFA_CHALLENGE_TTL_SECONDS = 5 * 60;
 const TOTP_ISSUER = 'AuthenTrace';
@@ -29,6 +43,8 @@ export interface UserView {
   lastLoginAt: string | null;
   mfaEnabled: boolean;
   mustChangePassword: boolean;
+  /** Platform events this person gets by email. */
+  emailTopics: EmailTopic[];
   organization: OrganizationView;
 }
 
@@ -85,6 +101,7 @@ interface UserRow {
   totp_secret: string | null;
   totp_pending_secret: string | null;
   totp_last_step: number | null;
+  email_topics: EmailTopic[];
 }
 
 export interface CreateUserInput {
@@ -135,6 +152,8 @@ export class UserService {
     private readonly organizations: OrganizationService,
     private readonly vault: KeyVault,
     private readonly audit: AuditLog,
+    private readonly emails: EmailService,
+    private readonly options: { portalUrl: string },
   ) {}
 
   // ---------------------------------------------------------------- accounts
@@ -352,6 +371,78 @@ export class UserService {
     );
     await this.record(row, 'password_changed', context);
     return { user: await this.get(row.id), sessionVersion: rows[0]!.session_version };
+  }
+
+  /**
+   * Emails a link to choose a new password, if there is an active account with this address. The
+   * caller is told nothing either way, so the form cannot be used to find out who has an account.
+   */
+  async requestPasswordReset(email: string, context: RequestContext = {}): Promise<void> {
+    const { rows } = await this.db.query<UserRow>(
+      'SELECT * FROM users WHERE lower(email) = lower($1) AND active',
+      [email.trim()],
+    );
+    const row = rows[0];
+    if (!row) return;
+    // The session version makes the link single-use: choosing a password raises it.
+    const token = this.vault.signToken(
+      PASSWORD_RESET_PURPOSE,
+      { sub: row.id, ver: row.session_version },
+      PASSWORD_RESET_TTL_MINUTES * 60,
+    );
+    const queued = await this.emails.sendToUser(
+      row,
+      'password-reset',
+      {
+        subject: 'Choose a new AuthenTrace password',
+        lines: [
+          `Hello ${row.name},`,
+          `Somebody, hopefully you, asked to reset the password of ${row.email}.`,
+          `The link works once, for ${PASSWORD_RESET_TTL_MINUTES} minutes.`,
+        ],
+        // After the #, so the token is never sent to a server or written to its logs.
+        action: {
+          label: 'Choose a new password',
+          url: `${this.options.portalUrl}/reset-password#token=${token}`,
+        },
+      },
+      { quietMinutes: PASSWORD_RESET_QUIET_MINUTES, expiresInMinutes: PASSWORD_RESET_TTL_MINUTES },
+    );
+    if (queued) await this.record(row, 'password_reset_requested', context);
+  }
+
+  /** Sets a new password with an emailed link, ends every session and lifts a lock-out. */
+  async resetPassword(token: string, next: string, context: RequestContext = {}): Promise<void> {
+    const expired = () => badRequest('This link has expired or was already used. Ask for a new one.');
+    const claims = this.vault.verifyToken(PASSWORD_RESET_PURPOSE, token);
+    if (!claims || typeof claims.sub !== 'string' || typeof claims.ver !== 'number') throw expired();
+    const { rows } = await this.db.query<UserRow>(
+      `UPDATE users SET password_hash = $3, must_change_password = false, password_changed_at = now(),
+                        failed_logins = 0, locked_until = NULL, session_version = session_version + 1
+       WHERE id = $1 AND session_version = $2 AND active RETURNING *`,
+      [claims.sub, claims.ver, await hashPassword(next)],
+    );
+    const row = rows[0];
+    if (!row) throw expired();
+    await this.record(row, 'password_reset_by_email', context);
+    await this.emails.sendToUser(row, 'password-changed', {
+      subject: 'Your AuthenTrace password was changed',
+      lines: [
+        `Hello ${row.name},`,
+        `The password of ${row.email} was just changed, and every session was signed out.`,
+        "If this was not you, tell your organisation's administrator at once.",
+      ],
+      action: { label: 'Sign in', url: `${this.options.portalUrl}/login` },
+    });
+  }
+
+  /** Which platform events the user gets by email. */
+  async setEmailTopics(actor: Actor, topics: EmailTopic[]): Promise<UserView> {
+    await this.db.query('UPDATE users SET email_topics = $2 WHERE id = $1', [
+      actor.userId,
+      EMAIL_TOPICS.filter((topic) => topics.includes(topic)),
+    ]);
+    return this.get(actor.userId);
   }
 
   /** Ends every session of the user (other browsers, lost devices) and returns a fresh one. */
@@ -620,6 +711,7 @@ export class UserService {
       lastLoginAt: isoOrNull(row.last_login_at),
       mfaEnabled: row.totp_secret !== null,
       mustChangePassword: row.must_change_password,
+      emailTopics: row.email_topics,
       organization: await this.organizations.get(row.org_id),
     };
   }

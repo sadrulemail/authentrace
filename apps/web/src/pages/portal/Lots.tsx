@@ -1,6 +1,6 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Boxes, FileSpreadsheet, Plus } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { useDeferredValue, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { CATEGORY_STYLE, LotStatusBadge } from '../../components/domain';
 import {
@@ -14,12 +14,16 @@ import {
   Field,
   Input,
   PageHeader,
+  Pager,
+  SearchInput,
   Spinner,
 } from '../../components/ui';
-import { api, download, query } from '../../lib/api';
+import { apiPage, download, query } from '../../lib/api';
 import { useUser } from '../../lib/auth';
 import { countryName, formatDate, formatNumber } from '../../lib/format';
 import type { LotSummary } from '../../lib/types';
+
+const PAGE_SIZE = 50;
 
 const FILTERS = [
   { value: '', label: 'All' },
@@ -34,12 +38,28 @@ export default function Lots() {
   const productId = params.get('productId') ?? undefined;
   const canCreate = user.organization.type === 'manufacturer' && user.role !== 'viewer';
   const [exporting, setExporting] = useState(false);
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(0);
+  const deferredSearch = useDeferredValue(search.trim());
+  const filtered = Boolean(status || productId || deferredSearch);
 
   const lots = useQuery({
-    queryKey: ['lots', status, productId],
-    queryFn: () => api<LotSummary[]>(`/v1/lots${query({ status, productId })}`),
+    queryKey: ['lots', status, productId, deferredSearch, page],
+    queryFn: () =>
+      apiPage<LotSummary>(
+        `/v1/lots${query({ status, productId, search: deferredSearch, limit: PAGE_SIZE, offset: page * PAGE_SIZE })}`,
+      ),
     placeholderData: keepPreviousData,
   });
+
+  /** Filters live in the URL, so a filtered list can be linked to and survives "back". */
+  function setFilter(name: 'status' | 'productId', value: string) {
+    const next = new URLSearchParams(params);
+    if (value) next.set(name, value);
+    else next.delete(name);
+    setParams(next, { replace: true });
+    setPage(0);
+  }
 
   return (
     <>
@@ -71,12 +91,7 @@ export default function Lots() {
             <button
               key={filter.value}
               type="button"
-              onClick={() => {
-                const next = new URLSearchParams(params);
-                if (filter.value) next.set('status', filter.value);
-                else next.delete('status');
-                setParams(next, { replace: true });
-              }}
+              onClick={() => setFilter('status', filter.value)}
               className={cx(
                 'rounded-full px-3 py-1 text-sm font-medium ring-1 ring-inset',
                 status === filter.value
@@ -91,23 +106,32 @@ export default function Lots() {
           {productId && (
             <button
               type="button"
-              className="ml-auto text-sm text-teal-700 hover:underline"
-              onClick={() => {
-                const next = new URLSearchParams(params);
-                next.delete('productId');
-                setParams(next, { replace: true });
-              }}
+              className="text-sm text-teal-700 hover:underline"
+              onClick={() => setFilter('productId', '')}
             >
               Show all products
             </button>
           )}
+          <SearchInput
+            label="Search by lot, product, GTIN or serial"
+            value={search}
+            onChange={(event) => {
+              setSearch(event.target.value);
+              setPage(0);
+            }}
+            className="ml-auto max-w-md"
+          />
         </div>
 
         {lots.isPending ? (
           <Spinner className="py-16" />
         ) : lots.isError ? (
           <ErrorNotice error={lots.error} className="m-4" />
-        ) : lots.data.length === 0 ? (
+        ) : lots.data.total === 0 && filtered ? (
+          <EmptyState icon={Boxes} title="No lots match">
+            Try another search or filter.
+          </EmptyState>
+        ) : lots.data.total === 0 ? (
           <EmptyState
             icon={Boxes}
             title="No lots yet"
@@ -140,7 +164,7 @@ export default function Lots() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {lots.data.map((lot) => {
+                {lots.data.items.map((lot) => {
                   const Icon = CATEGORY_STYLE[lot.product.category].icon;
                   return (
                     <tr key={lot.id} className="hover:bg-slate-50">
@@ -183,6 +207,7 @@ export default function Lots() {
             </table>
           </div>
         )}
+        {lots.data && <Pager page={page} pageSize={PAGE_SIZE} total={lots.data.total} onPage={setPage} />}
       </Card>
     </>
   );

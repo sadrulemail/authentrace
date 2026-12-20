@@ -37,6 +37,9 @@ function createPostgres(url: string): Database {
   pg.types.setTypeParser(INT8_OID, (value: string) => Number(value));
   pg.types.setTypeParser(DATE_OID, (value: string) => value);
   const pool = new pg.Pool({ connectionString: url, max: 10 });
+  // An idle connection the server closes (a restart, a failover) is reported here. Without a
+  // listener Node treats it as an uncaught error and the API exits; the pool replaces it anyway.
+  pool.on('error', (error) => console.error(`Lost an idle database connection: ${error.message}`));
 
   const wrap = (client: pg.Pool | pg.PoolClient): Queryable => ({
     async query<T>(text: string, params?: readonly unknown[]) {
@@ -53,16 +56,24 @@ function createPostgres(url: string): Database {
     ...wrap(pool),
     async transaction<T>(work: (tx: Queryable) => Promise<T>): Promise<T> {
       const client = await pool.connect();
+      // A connection that breaks mid-transaction fails the query (or the COMMIT) below and must
+      // not go back into the pool.
+      let broken: Error | undefined;
+      const onError = (error: Error) => {
+        broken = error;
+      };
+      client.on('error', onError);
       try {
         await client.query('BEGIN');
         const result = await work(wrap(client));
         await client.query('COMMIT');
         return result;
       } catch (error) {
-        await client.query('ROLLBACK').catch(() => undefined);
+        await client.query('ROLLBACK').catch(onError);
         throw error;
       } finally {
-        client.release();
+        client.removeListener('error', onError);
+        client.release(broken);
       }
     },
     close: () => pool.end(),

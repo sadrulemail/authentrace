@@ -119,6 +119,22 @@ export const containerRoutes =
     );
 
     app.post(
+      '/v1/containers/:id/cancel-shipment',
+      {
+        config: { apiKeyScope: 'events:write' },
+        schema: {
+          tags,
+          summary: 'Take back a case or pallet you shipped that has not been received',
+          ...secured,
+          params: idParams,
+          body: move.default({}),
+        },
+      },
+      async (request) =>
+        services.containers.cancelShipment(actorOf(request), request.params.id, request.body),
+    );
+
+    app.post(
       '/v1/containers/:id/receive',
       {
         config: { apiKeyScope: 'events:write' },

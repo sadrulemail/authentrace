@@ -1,5 +1,11 @@
-import { computeEventHash, verifyEventSignature, verifyItemCode, verifyMerkleProof } from '@authentrace/core';
-import type { VerifyResult } from './types';
+import {
+  canonicalize,
+  computeEventHash,
+  verifyEventSignature,
+  verifyItemCode,
+  verifyMerkleProof,
+} from '@authentrace/core';
+import type { LedgerEvent, VerifyResult } from './types';
 
 export type CheckState = 'pass' | 'fail' | 'skip';
 
@@ -12,11 +18,31 @@ export interface BrowserAudit {
   hashes: CheckState;
   /** Every record carries a valid signature from the organisation that made it. */
   signatures: CheckState;
+  /** Every signed record is about this very unit, and the page shows what the record says. */
+  records: CheckState;
   /** Every anchored record's Merkle proof leads to its published root. */
   proofs: CheckState;
   events: number;
   anchoredEvents: number;
   onChainEvents: number;
+}
+
+/**
+ * Whether the fields the page shows are the signed ones. The hash and the signature cover the
+ * payload only, so a genuine record of another unit, or a genuine record with other values shown
+ * next to it, would pass those two checks.
+ */
+function matchesRecord({ payload, ...shown }: LedgerEvent, code: VerifyResult['code']): boolean {
+  return (
+    payload.gtin === code.gtin &&
+    payload.lot === code.lot &&
+    payload.serials.includes(code.serial) &&
+    shown.type === payload.type &&
+    shown.actor.id === payload.actor.id &&
+    (shown.recipient?.id ?? null) === (payload.recipient?.id ?? null) &&
+    Date.parse(shown.occurredAt) === Date.parse(payload.occurredAt) &&
+    canonicalize([shown.location, shown.data]) === canonicalize([payload.location, payload.data])
+  );
 }
 
 /**
@@ -35,7 +61,8 @@ export function auditInBrowser(result: VerifyResult, signature: string | null): 
     }
   };
 
-  const anchored = journey.filter((event) => event.anchor && event.merkleProof);
+  // A record said to be anchored but sent without its proof fails the check instead of being skipped.
+  const anchored = journey.filter((event) => event.anchor);
   const commissioned = journey.find((event) => event.type === 'commissioned');
 
   return {
@@ -54,8 +81,13 @@ export function auditInBrowser(result: VerifyResult, signature: string | null): 
         verifyEventSignature(event.hash, event.signature, event.payload.actor.publicKey),
       ),
     ),
+    records: check(journey.length > 0, () => journey.every((event) => matchesRecord(event, code))),
     proofs: check(anchored.length > 0, () =>
-      anchored.every((event) => verifyMerkleProof(event.hash, event.merkleProof!, event.anchor!.merkleRoot)),
+      anchored.every(
+        (event) =>
+          event.merkleProof !== null &&
+          verifyMerkleProof(event.hash, event.merkleProof, event.anchor!.merkleRoot),
+      ),
     ),
     events: journey.length,
     anchoredEvents: anchored.length,

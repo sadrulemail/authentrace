@@ -1,6 +1,6 @@
 import type { OrgType } from '@authentrace/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, PackageCheck, PackageOpen, Printer, Truck } from 'lucide-react';
+import { ArrowLeft, PackageCheck, PackageOpen, Printer, Truck, Undo2 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router';
 import { EVENT_ICON, ORG_STYLE } from '../../components/domain';
@@ -21,6 +21,7 @@ import { api } from '../../lib/api';
 import { useUser } from '../../lib/auth';
 import { formatDate, formatDateTime, formatNumber, plural } from '../../lib/format';
 import { ENGLISH } from '../../lib/i18n';
+import { summariseSerials } from '../../lib/serials';
 import type { ContainerDetail as Detailed, Organization } from '../../lib/types';
 import { ContainerStatusBadge, formatSscc, KIND_LABEL } from './Containers';
 
@@ -181,19 +182,13 @@ export default function ContainerDetail() {
   );
 }
 
-/** Up to three serials in full; otherwise the first and the last. */
-function summariseSerials(serials: string[]): string {
-  if (serials.length <= 3) return serials.join(', ');
-  return `${serials[0]} … ${serials[serials.length - 1]}`;
-}
-
 function Actions({ container }: { container: Detailed }) {
   const user = useUser();
   const queryClient = useQueryClient();
   const [recipientOrgId, setRecipientOrgId] = useState('');
   const [locationName, setLocationName] = useState('');
   const [confirmUnpack, setConfirmUnpack] = useState(false);
-  const { ship, receive, unpack } = container.permissions;
+  const { ship, receive, unpack, cancelShipment } = container.permissions;
   const kind = KIND_LABEL[container.kind].toLowerCase();
 
   const partners = useQuery({
@@ -207,14 +202,20 @@ function Actions({ container }: { container: Detailed }) {
   );
 
   const act = useMutation({
-    mutationFn: ({ action, body }: { action: 'ship' | 'receive' | 'unpack'; body: unknown }) =>
-      api<Detailed>(`/v1/containers/${container.id}/${action}`, { method: 'POST', body }),
+    mutationFn: ({
+      action,
+      body,
+    }: {
+      action: 'ship' | 'receive' | 'cancel-shipment' | 'unpack';
+      body: unknown;
+    }) => api<Detailed>(`/v1/containers/${container.id}/${action}`, { method: 'POST', body }),
     onSuccess: async (updated) => {
       queryClient.setQueryData(['container', container.id], updated);
       setConfirmUnpack(false);
       setRecipientOrgId('');
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['containers'] }),
+        queryClient.invalidateQueries({ queryKey: ['shipments'] }),
         queryClient.invalidateQueries({ queryKey: ['lots'] }),
         ...updated.contents.map((lot) => queryClient.invalidateQueries({ queryKey: ['lot', lot.lotId] })),
         queryClient.invalidateQueries({ queryKey: ['stats'] }),
@@ -222,7 +223,7 @@ function Actions({ container }: { container: Detailed }) {
     },
   });
 
-  if (!ship && !receive && !unpack) return null;
+  if (!ship && !receive && !unpack && !cancelShipment) return null;
   const location = () =>
     locationName.trim() ? { name: locationName.trim(), country: user.organization.country } : undefined;
 
@@ -234,7 +235,7 @@ function Actions({ container }: { container: Detailed }) {
 
   return (
     <Card
-      title="Move this case"
+      title={`Move this ${kind}`}
       description="Every unit inside is recorded with it, one signed event per lot."
     >
       <div className="space-y-4">
@@ -258,6 +259,23 @@ function Actions({ container }: { container: Detailed }) {
           >
             Receive {kind} ({plural(container.unitCount, 'unit')})
           </Button>
+        )}
+
+        {cancelShipment && (
+          <div className="space-y-2">
+            <p className="text-sm text-slate-600">
+              On its way to {container.pendingRecipient?.name}. Did it never leave, or come back undelivered?
+            </p>
+            <Button
+              variant="secondary"
+              icon={Undo2}
+              className="w-full"
+              loading={act.isPending && act.variables?.action === 'cancel-shipment'}
+              onClick={() => act.mutate({ action: 'cancel-shipment', body: { location: location() } })}
+            >
+              Cancel shipment
+            </Button>
+          </div>
         )}
 
         {ship && (

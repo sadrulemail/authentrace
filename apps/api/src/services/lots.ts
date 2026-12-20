@@ -2,7 +2,6 @@ import {
   buildDigitalLink,
   isValidLotOrSerial,
   ITEM_STATUSES,
-  lotKey,
   signItemCode,
   toEpcisDocument,
   verifyEventChain,
@@ -20,10 +19,11 @@ import type { Actor } from '../domain.js';
 import type { KeyVault } from '../lib/crypto.js';
 import { conflict, forbidden, notFound, unprocessable } from '../lib/errors.js';
 import type { EventLedger, EventView, LockedLot } from './ledger.js';
+import type { Notifier } from './notifier.js';
 import type { OrganizationService } from './organizations.js';
 import type { Attributes } from './products.js';
-import { assertCanWrite, HANDLED_STATUSES, iso, lotVisibility, type Logger } from './util.js';
-import type { WebhookService } from './webhooks.js';
+import type { RecallPublisher } from './recalls.js';
+import { assertCanWrite, HANDLED_STATUSES, iso, likePattern, lotVisibility, type Logger } from './util.js';
 
 export interface CreateLotInput {
   productId: string;
@@ -125,11 +125,29 @@ function toSummary(row: LotRow): LotSummary {
   };
 }
 
-/** Serial numbers `<prefix><zero-padded counter>`, e.g. SN000001. */
-export function makeSerials(prefix: string, quantity: number): string[] {
-  const width = Math.max(6, String(quantity).length);
-  return Array.from({ length: quantity }, (_, i) => `${prefix}${String(i + 1).padStart(width, '0')}`);
+/** Serial numbers `<prefix><zero-padded counter>`, counting up from `first`, e.g. SN000001. */
+export function makeSerials(prefix: string, quantity: number, first = 1): string[] {
+  const width = Math.max(6, String(first + quantity - 1).length);
+  return Array.from({ length: quantity }, (_, i) => `${prefix}${String(first + i).padStart(width, '0')}`);
 }
+
+/**
+ * The number to continue from, so that no two units of a product share a serial: a GS1 SGTIN is
+ * GTIN + serial, without the lot. Call it with the product row locked.
+ */
+async function nextSerial(tx: Queryable, productId: string, prefix: string): Promise<number> {
+  const { rows } = await tx.query<{ last: number | null }>(
+    `SELECT max(substr(i.serial, length($2) + 1)::bigint) AS last
+     FROM items i JOIN batches b ON b.id = i.batch_id
+     WHERE b.product_id = $1 AND left(i.serial, length($2)) = $2
+       AND substr(i.serial, length($2) + 1) ~ '^[0-9]{1,15}$'`,
+    [productId, prefix],
+  );
+  return (rows[0]?.last ?? 0) + 1;
+}
+
+/** Today's date where the day starts first (UTC+14): no calendar anywhere is past it. */
+const latestToday = () => new Date(Date.now() + 14 * 3_600_000).toISOString().slice(0, 10);
 
 /** Locks a lot row for the rest of the transaction; every ledger append goes through this. */
 export async function lockLot(tx: Queryable, lotId: string): Promise<LockedLot> {
@@ -138,10 +156,13 @@ export async function lockLot(tx: Queryable, lotId: string): Promise<LockedLot> 
     lot: string;
     status: 'active' | 'recalled';
     head_hash: Hex;
+    manufactured_on: string;
+    expires_on: string | null;
     gtin: string;
     manufacturer_id: string;
   }>(
-    `SELECT b.id, b.lot, b.status, b.head_hash, p.gtin, p.org_id AS manufacturer_id
+    `SELECT b.id, b.lot, b.status, b.head_hash, b.manufactured_on, b.expires_on, p.gtin,
+            p.org_id AS manufacturer_id
      FROM batches b JOIN products p ON p.id = b.product_id
      WHERE b.id = $1 FOR UPDATE OF b`,
     [lotId],
@@ -154,6 +175,8 @@ export async function lockLot(tx: Queryable, lotId: string): Promise<LockedLot> 
     gtin: row.gtin,
     status: row.status,
     manufacturerId: row.manufacturer_id,
+    manufacturedOn: row.manufactured_on,
+    expiresOn: row.expires_on,
     headHash: row.head_hash,
   };
 }
@@ -165,7 +188,8 @@ export class LotService {
     private readonly ledger: EventLedger,
     private readonly vault: KeyVault,
     private readonly chain: ChainGateway,
-    private readonly webhooks: WebhookService,
+    private readonly notifier: Notifier,
+    private readonly recalls: RecallPublisher,
     private readonly options: { publicVerifyUrl: string; maxLotQuantity: number },
     private readonly log: Logger,
   ) {}
@@ -184,20 +208,26 @@ export class LotService {
     if (input.expiresOn && input.expiresOn <= input.manufacturedOn) {
       throw unprocessable('The expiry date must be after the manufacturing date.');
     }
-    const serials = makeSerials(input.serialPrefix ?? 'SN', input.quantity);
-    if (!serials.every(isValidLotOrSerial)) {
-      throw unprocessable(
-        'The serial prefix is too long for this quantity (serials are limited to 20 characters).',
-      );
+    if (input.manufacturedOn > latestToday()) {
+      throw unprocessable('The manufacturing date cannot be in the future.');
     }
 
     const lotId = await this.db.transaction(async (tx) => {
+      // Locked, so that two lots registered at the same time cannot be given the same serials.
       const { rows: products } = await tx.query<{ id: string; gtin: string; org_id: string }>(
-        'SELECT id, gtin, org_id FROM products WHERE id = $1',
+        'SELECT id, gtin, org_id FROM products WHERE id = $1 FOR UPDATE',
         [input.productId],
       );
       const product = products[0];
       if (!product || product.org_id !== actor.orgId) throw notFound('Product');
+
+      const prefix = input.serialPrefix ?? 'SN';
+      const serials = makeSerials(prefix, input.quantity, await nextSerial(tx, product.id, prefix));
+      if (!serials.every(isValidLotOrSerial)) {
+        throw unprocessable(
+          'The serial prefix is too long for this quantity (serials are limited to 20 characters).',
+        );
+      }
 
       let lotId: string;
       try {
@@ -269,8 +299,12 @@ export class LotService {
       status?: 'active' | 'recalled' | undefined;
       productId?: string | undefined;
       packable?: boolean | undefined;
+      /** Part of the lot number, the product's name or its GTIN, or a whole serial number. */
+      search?: string | undefined;
+      limit: number;
+      offset: number;
     },
-  ): Promise<LotSummary[]> {
+  ): Promise<{ total: number; lots: LotSummary[] }> {
     const params: unknown[] = [actor.orgId];
     const where = [lotVisibility(actor, '$1')];
     if (filters.status) {
@@ -281,6 +315,13 @@ export class LotService {
       params.push(filters.productId);
       where.push(`p.id = $${params.length}`);
     }
+    const search = filters.search?.trim();
+    if (search) {
+      params.push(likePattern(search), search);
+      const [like, exact] = [`$${params.length - 1}`, `$${params.length}`];
+      where.push(`(b.lot ILIKE ${like} OR p.name ILIKE ${like} OR p.gtin LIKE ${like}
+                   OR EXISTS (SELECT 1 FROM items xi WHERE xi.batch_id = b.id AND xi.serial = ${exact}))`);
+    }
     // Loose units the actor holds and may pack: the same rule as a `packed` event (CustodyService).
     const packable = (statuses: string) =>
       `pi.custodian_org_id = $1 AND pi.container_id IS NULL AND pi.status = ANY(${statuses}::text[])`;
@@ -290,12 +331,19 @@ export class LotService {
         `EXISTS (SELECT 1 FROM items pi WHERE pi.batch_id = b.id AND ${packable(`$${params.length}`)})`,
       );
     }
-    const { rows } = await this.db.query<LotRow>(
-      `${LOT_SELECT} WHERE ${where.join(' AND ')} ORDER BY b.created_at DESC LIMIT 500`,
+    const condition = where.join(' AND ');
+    const { rows: totals } = await this.db.query<{ total: number }>(
+      `SELECT count(*)::int AS total FROM batches b JOIN products p ON p.id = b.product_id WHERE ${condition}`,
       params,
     );
+    const total = totals[0]?.total ?? 0;
+    const { rows } = await this.db.query<LotRow>(
+      `${LOT_SELECT} WHERE ${condition}
+       ORDER BY b.created_at DESC, b.id LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, filters.limit, filters.offset],
+    );
     const lots = rows.map(toSummary);
-    if (!filters.packable || lots.length === 0) return lots;
+    if (!filters.packable || lots.length === 0) return { total, lots };
 
     const { rows: counts } = await this.db.query<{ batch_id: string; count: number }>(
       `SELECT pi.batch_id, count(*)::int AS count FROM items pi
@@ -303,7 +351,7 @@ export class LotService {
       [actor.orgId, HANDLED_STATUSES, lots.map((lot) => lot.id)],
     );
     const byLot = new Map(counts.map((row) => [row.batch_id, row.count]));
-    return lots.map((lot) => ({ ...lot, packableUnits: byLot.get(lot.id) ?? 0 }));
+    return { total, lots: lots.map((lot) => ({ ...lot, packableUnits: byLot.get(lot.id) ?? 0 })) };
   }
 
   private async getRow(actor: Actor, lotId: string, db: Queryable = this.db): Promise<LotRow> {
@@ -356,7 +404,7 @@ export class LotService {
       events: await this.ledger.listForLot(this.db, lotId),
       permissions: {
         recordEvents: canWrite && actor.orgType !== 'platform',
-        printLabels: isOwner,
+        printLabels: isOwner && canWrite,
         recall: canWrite && row.status === 'active' && (isOwner || actor.orgType === 'regulator'),
       },
     };
@@ -421,12 +469,15 @@ export class LotService {
 
   /**
    * Print-ready labels: the signed GS1 Digital Link URL, its QR code (SVG) and the one-time PIN
-   * for the scratch panel. Only the manufacturer that owns the product may print them.
+   * for the scratch panel. Only the manufacturer that owns the product may print them, and only
+   * people who may also change things (or an API key made for printing): whoever can read the
+   * PINs can make copies that pass the PIN check.
    */
   async labels(actor: Actor, lotId: string, page: { limit: number; offset: number }) {
     const row = await this.getRow(actor, lotId);
     if (row.manufacturer_id !== actor.orgId)
       throw forbidden('Only the manufacturer can print labels for this lot.');
+    if (!actor.viaApiKey) assertCanWrite(actor);
     const { rows } = await this.db.query<{
       id: string;
       serial: string;
@@ -494,7 +545,7 @@ export class LotService {
          RETURNING recalled_at`,
         [lotId, reason],
       );
-      await this.webhooks.publish(
+      await this.notifier.publish(
         tx,
         {
           type: 'lot.recalled',
@@ -515,23 +566,17 @@ export class LotService {
       );
     });
 
-    if (this.chain.info.mode === 'evm') {
-      try {
-        const receipt = await this.chain.publishRecall(lotKey(row.gtin, row.lot), reason);
-        await this.db.query('UPDATE batches SET recall_tx_hash = $2 WHERE id = $1', [lotId, receipt.txHash]);
-      } catch (error) {
-        // The recall is in force on the platform either way; the on-chain notice can be retried.
-        this.log.error({ err: error, lotId }, 'Publishing the recall on-chain failed');
-      }
-    }
+    await this.recalls.publishPending(lotId);
     return this.get(actor, lotId);
   }
 
   /**
    * Full integrity audit of a lot: recomputes every event hash from its payload, checks the
    * chain links and signatures, that each signer key is the organisation's registered key,
-   * that the stored head matches, and that every anchored event's Merkle proof leads to its root
-   * (and, with a chain configured, that the root really is on-chain).
+   * that the stored head and the searchable copies of each record match what was signed, and that
+   * every anchored event's Merkle proof leads to its root (and, with a chain configured, that the
+   * root really is on-chain). Roots in a registry the platform no longer uses cannot be looked up
+   * here: they are left out, not reported as missing.
    */
   async integrity(actor: Actor, lotId: string) {
     const row = await this.getRow(actor, lotId);
@@ -550,11 +595,24 @@ export class LotService {
       )
       .map((event) => event.hash);
 
+    const recordMismatches = await this.ledger.mismatches(this.db, lotId);
+
     let rootsOnChain: boolean | null = null;
-    if (this.chain.info.mode === 'evm') {
-      const roots = [
-        ...new Set(anchored.filter((e) => e.anchor!.status === 'onchain').map((e) => e.anchor!.merkleRoot)),
-      ];
+    const { mode, chainId, contractAddress } = this.chain.info;
+    const roots = [
+      ...new Set(
+        anchored
+          .map((event) => event.anchor!)
+          .filter(
+            (anchor) =>
+              anchor.status === 'onchain' &&
+              anchor.chainId === chainId &&
+              anchor.contractAddress?.toLowerCase() === contractAddress?.toLowerCase(),
+          )
+          .map((anchor) => anchor.merkleRoot),
+      ),
+    ];
+    if (mode === 'evm' && roots.length > 0) {
       try {
         rootsOnChain = (await Promise.all(roots.map((root) => this.chain.isAnchored(root)))).every(Boolean);
       } catch (error) {
@@ -567,6 +625,7 @@ export class LotService {
         chain.valid &&
         headMatches &&
         keyMismatches.length === 0 &&
+        recordMismatches.length === 0 &&
         badProofs.length === 0 &&
         rootsOnChain !== false,
       checkedAt: new Date().toISOString(),
@@ -579,6 +638,7 @@ export class LotService {
         headMatches,
       },
       signerKeys: { valid: keyMismatches.length === 0, mismatches: keyMismatches },
+      records: { valid: recordMismatches.length === 0, mismatches: recordMismatches },
       anchors: {
         anchoredEvents: anchored.length,
         pendingEvents: events.length - anchored.length,
