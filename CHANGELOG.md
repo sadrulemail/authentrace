@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-22
+
 ### Added
 
 - **Owner registry and ownership transfer**: the buyer of a sold unit registers it on the scan page
@@ -162,7 +164,8 @@ First release.
 - PostgreSQL with append-only ledger triggers; embedded PGlite for development and tests.
 - Docker Compose stack (PostgreSQL, Anvil, API, nginx) and GitHub Actions CI.
 
-[Unreleased]: https://github.com/sadrulemail/authentrace/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/sadrulemail/authentrace/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/sadrulemail/authentrace/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/sadrulemail/authentrace/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/sadrulemail/authentrace/compare/dbe0b5e...v1.1.0
 [1.0.0]: https://github.com/sadrulemail/authentrace/commit/dbe0b5e
