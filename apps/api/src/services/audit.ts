@@ -24,6 +24,8 @@ export const AUDIT_ACTIONS = [
   'webhook_created',
   'webhook_updated',
   'webhook_deleted',
+  'nfc_tags_paired',
+  'nfc_keys_exported',
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 

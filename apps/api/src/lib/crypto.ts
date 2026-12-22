@@ -53,6 +53,19 @@ function normalizePin(pin: string): string {
   return pin.toUpperCase().replace(/[^A-Z0-9]/g, '');
 }
 
+/** A random code from the unambiguous alphabet, in groups of five: `XXXXX-XXXXX` for 10 symbols (50 bits). */
+export function randomCode(length: number): string {
+  const bytes = randomBytes(length);
+  let code = '';
+  for (let i = 0; i < length; i++) code += PIN_ALPHABET[bytes[i]! & 31];
+  return code.match(/.{1,5}/g)!.join('-');
+}
+
+/** Upper case, without separators, as `randomCode` codes are compared. */
+export function normalizeCode(code: string): string {
+  return normalizePin(code);
+}
+
 /**
  * Everything the platform derives from its single master key (KEY_ENCRYPTION_KEY), each with
  * its own HKDF sub-key so one use can never leak into another:
@@ -61,7 +74,8 @@ function normalizePin(pin: string): string {
  * - the one-time scratch-off PIN of every unit (HMAC, so PINs never need to be stored)
  * - salted hashes of consumers' anonymous device ids (HMAC, so raw ids are never stored)
  * - short-lived signed tokens, such as the challenge between password and second factor
- * - hashes of two-factor recovery codes and API keys (HMAC: both are long random values)
+ * - hashes of two-factor recovery codes, API keys, owner keys and transfer codes (HMAC)
+ * - the AES keys of secure NFC tags (NTAG 424 DNA), so tag keys never need to be stored
  */
 export class KeyVault {
   private readonly encryptionKey: Buffer;
@@ -69,6 +83,7 @@ export class KeyVault {
   private readonly deviceKey: Buffer;
   private readonly tokenKey: Buffer;
   private readonly secretHashKey: Buffer;
+  private readonly nfcKey: Buffer;
 
   constructor(masterKey: Buffer) {
     if (masterKey.length !== 32) throw new Error('The master key must be 32 bytes');
@@ -78,6 +93,17 @@ export class KeyVault {
     this.deviceKey = derive('authentrace/device/v1');
     this.tokenKey = derive('authentrace/tokens/v1');
     this.secretHashKey = derive('authentrace/secret-hash/v1');
+    this.nfcKey = derive('authentrace/nfc/v1');
+  }
+
+  /**
+   * AES-128 keys for an organisation's secure NFC tags. The SDMMetaReadKey decrypts the UID and
+   * counter before the tag is known, so it is one per organisation; the SDMFileReadKey that signs
+   * each tap is diversified per tag UID, so one tag's key says nothing about another's.
+   */
+  nfcKeys(orgId: string, uid: string): { metaReadKey: Buffer; fileReadKey: Buffer } {
+    const key = (label: string) => createHmac('sha256', this.nfcKey).update(label).digest().subarray(0, 16);
+    return { metaReadKey: key(`meta|${orgId}`), fileReadKey: key(`file|${orgId}|${uid.toUpperCase()}`) };
   }
 
   /**

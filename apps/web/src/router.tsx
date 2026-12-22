@@ -9,6 +9,7 @@ import NotFound from './pages/NotFound';
 
 // The consumer pages load first and fast; the partner portal is split into its own chunks.
 const Verify = lazy(() => import('./pages/public/Verify'));
+const SafetyAlerts = lazy(() => import('./pages/public/SafetyAlerts'));
 const Login = lazy(() => import('./pages/Login'));
 const PortalLayout = lazy(() => import('./pages/portal/PortalLayout'));
 const Dashboard = lazy(() => import('./pages/portal/Dashboard'));
@@ -29,6 +30,7 @@ const ContainerLabel = lazy(() => import('./pages/portal/ContainerLabel'));
 const Account = lazy(() => import('./pages/portal/Account'));
 const Shipments = lazy(() => import('./pages/portal/Shipments'));
 const Analytics = lazy(() => import('./pages/portal/Analytics'));
+const Units = lazy(() => import('./pages/portal/Units'));
 const ForgotPassword = lazy(() =>
   import('./pages/PasswordReset').then((module) => ({ default: module.ForgotPassword })),
 );
@@ -66,6 +68,7 @@ export const router = createBrowserRouter([
       { index: true, element: <Home /> },
       // The GS1 Digital Link path printed in every QR code.
       { path: '01/:gtin/10/:lot/21/:serial', element: page(Verify) },
+      { path: 'alerts', element: page(SafetyAlerts) },
     ],
   },
   { path: 'login', element: page(Login) },
@@ -83,6 +86,7 @@ export const router = createBrowserRouter([
       { path: 'containers', element: page(Containers) },
       { path: 'containers/:id', element: page(ContainerDetail) },
       { path: 'shipments', element: page(Shipments) },
+      { path: 'units', element: page(Units) },
       { path: 'analytics', element: page(Analytics) },
       { path: 'alerts', element: page(Alerts) },
       { path: 'reports', element: page(Reports) },

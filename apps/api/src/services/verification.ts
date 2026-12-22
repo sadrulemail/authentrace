@@ -13,6 +13,8 @@ import {
   type PinStatus,
   type ProductCategory,
   type ProductLink,
+  type ProductPassport,
+  type RecallSeverity,
   type RiskAssessment,
   type RiskPolicy,
   type ScanSample,
@@ -23,9 +25,12 @@ import type { ChainGateway } from '../chain/index.js';
 import type { Database, Queryable } from '../db/client.js';
 import type { KeyVault } from '../lib/crypto.js';
 import type { EventLedger, EventView } from './ledger.js';
+import type { NfcCheck, NfcService } from './nfc.js';
+import type { NoticeService, PublicNotice } from './notices.js';
+import type { Notifier } from './notifier.js';
+import type { OwnershipService, ScanOwnership } from './ownership.js';
 import type { Attributes } from './products.js';
 import { iso, isoOrNull, normalizeCountry } from './util.js';
-import type { Notifier } from './notifier.js';
 
 export interface VerifyInput {
   gtin: string;
@@ -35,6 +40,10 @@ export interface VerifyInput {
   signature?: string | undefined;
   /** One-time PIN from under the scratch panel. */
   pin?: string | undefined;
+  /** The one-time code a secure NFC tag added to its URL when it was tapped. */
+  nfc?: { picc: string; cmac: string } | undefined;
+  /** The owner key kept on the phone of a registered owner. */
+  ownerKey?: string | undefined;
   /** Anonymous, app-generated device identifier. Only its salted hash is stored. */
   deviceId: string;
   lat?: number | undefined;
@@ -66,12 +75,17 @@ interface ItemRow {
   recall_reason: string | null;
   recalled_at: Date | null;
   recall_tx_hash: string | null;
+  recall_severity: RecallSeverity | null;
+  recall_action: string | null;
+  recall_notice_url: string | null;
+  product_id: string;
   gtin: string;
   product_name: string;
   category: ProductCategory;
   description: string;
   product_attributes: Attributes;
   product_links: ProductLink[];
+  product_passport: ProductPassport;
   image_url: string | null;
   org_id: string;
   org_name: string;
@@ -105,6 +119,9 @@ export class VerificationService {
     private readonly chain: ChainGateway,
     private readonly notifier: Notifier,
     private readonly policy: Partial<RiskPolicy>,
+    private readonly nfc: NfcService,
+    private readonly ownership: OwnershipService,
+    private readonly notices: NoticeService,
   ) {}
 
   async verify(input: VerifyInput, context: VerifyContext = {}) {
@@ -141,10 +158,24 @@ export class VerificationService {
         : 'invalid';
     const { history, totals } = await this.history(item.id, current.deviceHash);
     const genuine = signature !== 'invalid';
+    const nfc: NfcCheck | null =
+      genuine && input.nfc
+        ? await this.nfc.check(
+            { id: item.id, manufacturerId: item.org_id },
+            input.nfc,
+            current.deviceHash,
+            now,
+          )
+        : null;
+    // Before the PIN check: an owner key from a new phone moves the PIN binding to it.
+    const ownership: ScanOwnership | null = genuine
+      ? await this.ownership.forScan(item.id, input.ownerKey, current.deviceHash)
+      : null;
     const pin: PinStatus = genuine
-      ? await this.checkPin(item, input.pin, current.deviceHash, now)
+      ? await this.checkPin(item, input.pin, current.deviceHash, now, ownership?.previousOwnerDevice ?? false)
       : 'not_provided';
     const journey = genuine ? await this.ledger.listForItem(this.db, item.id) : [];
+    const notices: PublicNotice[] = genuine ? await this.notices.active(this.db, item.product_id) : [];
 
     const readings = journey.flatMap((event) =>
       // Several readings in one captured event are kept as the highest and the lowest.
@@ -168,6 +199,9 @@ export class VerificationService {
         maxC: numberAttribute(item.product_attributes, 'storageMaxC'),
         readings,
       },
+      nfc,
+      ownership: ownership && { youOwn: ownership.youOwn, stolen: ownership.stolen },
+      endOfLife: journey.some((event) => event.type === 'recycled') ? 'recycled' : null,
       now: current.at,
       current,
       history,
@@ -188,6 +222,7 @@ export class VerificationService {
         attributes: item.product_attributes,
         imageUrl: item.image_url,
         links: item.product_links,
+        passport: item.product_passport,
       },
       manufacturer: {
         id: item.org_id,
@@ -209,6 +244,9 @@ export class VerificationService {
               reason: item.recall_reason,
               recalledAt: isoOrNull(item.recalled_at),
               txHash: item.recall_tx_hash,
+              severity: item.recall_severity,
+              action: item.recall_action,
+              noticeUrl: item.recall_notice_url,
             }
           : null,
       },
@@ -219,6 +257,9 @@ export class VerificationService {
       },
       journey,
       integrity: this.integrity(journey),
+      notices,
+      ownership,
+      nfc,
     };
   }
 
@@ -240,6 +281,9 @@ export class VerificationService {
       item: null as null | Record<string, unknown>,
       journey: [] as EventView[],
       integrity: null as null | ReturnType<VerificationService['integrity']>,
+      notices: [] as PublicNotice[],
+      ownership: null as ScanOwnership | null,
+      nfc: null as NfcCheck | null,
       chain: {
         mode: this.chain.info.mode,
         network: this.chain.info.network,
@@ -274,9 +318,11 @@ export class VerificationService {
     const { rows } = await this.db.query<ItemRow>(
       `SELECT i.id, i.serial, i.status, i.claimed_device_hash,
               b.id AS lot_id, b.lot, b.manufactured_on, b.expires_on, b.facility, b.origin_country, b.target_market,
-              b.status AS lot_status, b.recall_reason, b.recalled_at, b.recall_tx_hash,
-              p.gtin, p.name AS product_name, p.category, p.description, p.attributes AS product_attributes,
-              p.links AS product_links, p.image_url,
+              b.status AS lot_status, b.recall_reason, b.recalled_at, b.recall_tx_hash, b.recall_severity,
+              b.recall_action, b.recall_notice_url,
+              p.id AS product_id, p.gtin, p.name AS product_name, p.category, p.description,
+              p.attributes AS product_attributes, p.links AS product_links, p.passport AS product_passport,
+              p.image_url,
               o.id AS org_id, o.name AS org_name, o.country AS org_country, o.public_key
        FROM items i
        JOIN batches b ON b.id = i.batch_id
@@ -292,7 +338,7 @@ export class VerificationService {
    * Earlier scans of a unit: totals over all of them, and the latest ones with a position (for
    * the travel check). Scans whose signature did not match are somebody's forgery: they raise
    * their own alert, but must not count against the genuine pack whose serial they copy. When a
-   * customer returned the unit, its history starts again with the next one.
+   * customer returned the unit, or its owner passed it on, its history starts again with the next one.
    */
   private async history(
     itemId: string,
@@ -300,7 +346,7 @@ export class VerificationService {
   ): Promise<{ history: ScanSample[]; totals: ScanTotals }> {
     const counted = `item_id = $1 AND signature_status <> 'invalid' AND created_at > COALESCE(
       (SELECT max(e.created_at) FROM event_items ei JOIN events e ON e.id = ei.event_id
-       WHERE ei.item_id = $1 AND e.type = 'returned'), '-infinity')`;
+       WHERE ei.item_id = $1 AND e.type IN ('returned', 'ownership_transferred')), '-infinity')`;
     const { rows: totals } = await this.db.query<{
       scans: number;
       devices: number;
@@ -342,12 +388,16 @@ export class VerificationService {
     };
   }
 
-  /** The first correct PIN binds the unit to that device; a correct PIN from any other device means a copy. */
+  /**
+   * The first correct PIN binds the unit to that device; a correct PIN from any other device means
+   * a copy, unless that device belonged to an earlier owner of the unit.
+   */
   private async checkPin(
     item: ItemRow,
     pin: string | undefined,
     deviceHash: string,
     now: Date,
+    previousOwnerDevice: boolean,
   ): Promise<PinStatus> {
     if (!pin) return 'not_provided';
     if (!this.vault.verifyPin(item.id, pin)) return 'mismatch';
@@ -361,7 +411,8 @@ export class VerificationService {
       'SELECT claimed_device_hash FROM items WHERE id = $1',
       [item.id],
     );
-    return claimed[0]?.claimed_device_hash === deviceHash ? 'confirmed' : 'claimed_elsewhere';
+    if (claimed[0]?.claimed_device_hash === deviceHash) return 'confirmed';
+    return previousOwnerDevice ? 'previous_owner' : 'claimed_elsewhere';
   }
 
   private async recordScan(

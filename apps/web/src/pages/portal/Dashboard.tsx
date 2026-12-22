@@ -1,10 +1,32 @@
 import { VERDICTS } from '@authentrace/core';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowRight, Bell, Blocks, Boxes, Inbox, Package, ScanLine, ShieldCheck, Truck } from 'lucide-react';
+import {
+  ArrowRight,
+  Bell,
+  Blocks,
+  Boxes,
+  Inbox,
+  Package,
+  Recycle,
+  ScanLine,
+  ScanSearch,
+  ShieldCheck,
+  Truck,
+  Wrench,
+} from 'lucide-react';
 import { Link } from 'react-router';
 import { EVENT_ICON, ITEM_STATUS_STYLE, VERDICT_STYLE, VerdictBadge } from '../../components/domain';
 import { ScanChart } from '../../components/ScanChart';
-import { Badge, Card, EmptyState, ErrorNotice, PageHeader, Spinner, StatTile } from '../../components/ui';
+import {
+  Badge,
+  ButtonLink,
+  Card,
+  EmptyState,
+  ErrorNotice,
+  PageHeader,
+  Spinner,
+  StatTile,
+} from '../../components/ui';
 import { api } from '../../lib/api';
 import { useUser } from '../../lib/auth';
 import { formatNumber, plural, timeAgo } from '../../lib/format';
@@ -13,16 +35,22 @@ import type { ShipmentList, Stats } from '../../lib/types';
 
 export default function Dashboard() {
   const user = useUser();
+  // Repair and recycling partners hold no stock: their work starts from a unit's code.
+  const service = user.organization.type === 'service';
   const stats = useQuery({
     queryKey: ['stats'],
     queryFn: () => api<Stats>('/v1/stats'),
     refetchInterval: 60_000,
+    enabled: !service,
   });
   const incoming = useQuery({
     queryKey: ['shipments', 'incoming', 'summary'],
     queryFn: () => api<ShipmentList>('/v1/shipments?direction=incoming&limit=1'),
     refetchInterval: 60_000,
+    enabled: !service,
   });
+
+  if (service) return <ServiceDashboard name={user.organization.name} />;
 
   if (stats.isPending) return <Spinner className="py-24" />;
   if (stats.isError) return <ErrorNotice error={stats.error} onRetry={() => void stats.refetch()} />;
@@ -237,6 +265,48 @@ export default function Dashboard() {
             </ul>
           )}
         </Card>
+      </div>
+    </>
+  );
+}
+
+function ServiceDashboard({ name }: { name: string }) {
+  return (
+    <>
+      <PageHeader
+        eyebrow={name}
+        title="Dashboard"
+        description="Record repairs and recycling on the products people bring in. Each record is signed and joins the product's public journey."
+      />
+      <div className="grid gap-4 sm:grid-cols-3">
+        {[
+          {
+            icon: ScanSearch,
+            title: 'Look a unit up',
+            body: 'Scan or paste the code on the product to see its journey, owner registration and recalls.',
+          },
+          {
+            icon: Wrench,
+            title: 'Record a repair',
+            body: 'Describe the work: the owner and every later buyer see it, with the repair count in the passport.',
+          },
+          {
+            icon: Recycle,
+            title: 'Record recycling',
+            body: 'Ends the unit’s life: its code then verifies as recycled and cannot be reused on a fake.',
+          },
+        ].map((step) => (
+          <Card key={step.title}>
+            <step.icon className="size-5 text-teal-700" aria-hidden />
+            <p className="mt-3 font-semibold text-slate-900">{step.title}</p>
+            <p className="mt-1 text-sm text-slate-600">{step.body}</p>
+          </Card>
+        ))}
+      </div>
+      <div className="mt-6">
+        <ButtonLink to="/app/units" icon={ScanSearch}>
+          Open unit lookup
+        </ButtonLink>
       </div>
     </>
   );

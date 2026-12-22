@@ -1,3 +1,4 @@
+import { RECALL_SEVERITIES } from '@authentrace/core';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { actorOf } from '../plugins/auth.js';
@@ -16,6 +17,7 @@ import {
   pagination,
   productCategory,
   productLinks,
+  productPassport,
   secured,
   webUrl,
 } from './schemas.js';
@@ -64,6 +66,7 @@ export const lotRoutes =
             attributes: attributes.optional(),
             imageUrl: webUrl.optional(),
             links: productLinks.optional(),
+            passport: productPassport.optional(),
           }),
         },
       },
@@ -90,7 +93,8 @@ export const lotRoutes =
         schema: {
           tags: ['Products'],
           summary:
-            'Edit a product: name, description, passport attributes, image and GS1 Digital Link records (its manufacturer)',
+            'Edit a product: name, description, passport attributes and data (materials, substances, packaging, ' +
+            'repair, recycling), image and GS1 Digital Link records (its manufacturer)',
           ...secured,
           params: idParams,
           body: z
@@ -100,6 +104,7 @@ export const lotRoutes =
               attributes,
               imageUrl: webUrl.nullable(),
               links: productLinks,
+              passport: productPassport,
             })
             .partial()
             .refine((patch) => Object.keys(patch).length > 0, 'nothing to change'),
@@ -269,10 +274,15 @@ export const lotRoutes =
           summary: 'Recall a lot (its manufacturer or a regulator); published on-chain when enabled',
           ...secured,
           params: idParams,
-          body: z.object({ reason: z.string().trim().min(5).max(500) }),
+          body: z.object({
+            reason: z.string().trim().min(5).max(500),
+            severity: z.enum(RECALL_SEVERITIES).optional(),
+            action: z.string().trim().max(500).optional(),
+            noticeUrl: webUrl.optional(),
+          }),
         },
       },
-      async (request) => services.lots.recall(actorOf(request), request.params.id, request.body.reason),
+      async (request) => services.lots.recall(actorOf(request), request.params.id, request.body),
     );
 
     app.get(

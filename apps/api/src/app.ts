@@ -26,11 +26,13 @@ import { epcisRoutes } from './routes/epcis.js';
 import { exportRoutes } from './routes/exports.js';
 import { integrationRoutes } from './routes/integrations.js';
 import { lotRoutes } from './routes/lots.js';
+import { ownerRoutes } from './routes/owners.js';
 import { publicRoutes } from './routes/public.js';
 import { reportRoutes } from './routes/reports.js';
 import { resolverRoutes } from './routes/resolver.js';
 import { shipmentRoutes } from './routes/shipments.js';
 import { teamRoutes } from './routes/team.js';
+import { unitRoutes } from './routes/units.js';
 import { createServices } from './services/index.js';
 
 export interface BuildAppOptions {
@@ -99,7 +101,15 @@ export async function buildApp({ config, db, chain, logger = false, mailer }: Bu
         },
       },
       tags: [
-        { name: 'Public', description: 'No authentication: verification and independent audit' },
+        {
+          name: 'Public',
+          description: 'No authentication: verification, safety alerts and independent audit',
+        },
+        {
+          name: 'Ownership',
+          description:
+            'No authentication: consumers register, transfer and report units with their owner key',
+        },
         { name: 'Auth', description: 'Sign-in, two-factor authentication and your own account' },
         { name: 'Team', description: "Your organisation's users and security log" },
         {
@@ -109,6 +119,8 @@ export async function buildApp({ config, db, chain, logger = false, mailer }: Bu
         { name: 'Organizations', description: 'Supply chain partners' },
         { name: 'Products', description: 'Product catalogue (GTIN)' },
         { name: 'Lots', description: 'Production lots, serialised units, custody events, recalls' },
+        { name: 'Units', description: 'One unit by its code: journey, ownership, repairs and recycling' },
+        { name: 'NFC tags', description: 'Secure NFC tags (NTAG 424 DNA) with tap-unique codes' },
         {
           name: 'Cases and pallets',
           description: 'Logistic units with an SSCC: pack, ship, receive and unpack units together',
@@ -189,11 +201,13 @@ export async function buildApp({ config, db, chain, logger = false, mailer }: Bu
   await app.register(teamRoutes(services));
   await app.register(integrationRoutes(services));
   await app.register(lotRoutes(services));
+  await app.register(unitRoutes(services));
   await app.register(containerRoutes(services));
   await app.register(shipmentRoutes(services));
   await app.register(epcisRoutes(services));
   await app.register(exportRoutes(services));
   await app.register(publicRoutes(services));
+  await app.register(ownerRoutes(services));
   await app.register(reportRoutes(services));
   await app.register(resolverRoutes(services));
 

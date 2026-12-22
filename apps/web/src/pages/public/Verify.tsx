@@ -1,6 +1,8 @@
 import type { ProductCategory, ProductLink } from '@authentrace/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  Bookmark,
+  BookmarkCheck,
   CircleCheck,
   CircleMinus,
   CircleX,
@@ -9,15 +11,19 @@ import {
   KeyRound,
   RefreshCw,
   ScanLine,
+  ShieldAlert,
   Siren,
+  TriangleAlert,
   WifiOff,
 } from 'lucide-react';
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useParams, useSearchParams } from 'react-router';
 import { CATEGORY_STYLE, VERDICT_STYLE } from '../../components/domain';
+import { forgetStaleOwnerKey, OwnershipCard } from '../../components/Ownership';
+import { PassportData } from '../../components/PassportData';
 import { ReportProblem } from '../../components/ReportProblem';
 import { Timeline } from '../../components/Timeline';
-import { Button, ButtonLink, Card, cx, Detail, Input, Mono, Spinner } from '../../components/ui';
+import { Badge, Button, ButtonLink, Card, cx, Detail, Input, Mono, Spinner } from '../../components/ui';
 import { api, apiUrl } from '../../lib/api';
 import { auditInBrowser, type CheckState } from '../../lib/audit';
 import { coarseLocation, deviceId } from '../../lib/device';
@@ -33,26 +39,46 @@ import {
   shortHash,
 } from '../../lib/format';
 import { useI18n } from '../../lib/i18n';
-import type { Attributes, VerifyResult } from '../../lib/types';
+import { findSaved, ownerKeyFor, saveProduct } from '../../lib/saved';
+import type { Attributes, PublicNotice, VerifyResult } from '../../lib/types';
 
 export default function Verify() {
   const { gtin = '', lot = '', serial = '' } = useParams();
-  const [search] = useSearchParams();
+  const [search, setSearch] = useSearchParams();
   const signature = search.get('sig');
   const i18n = useI18n();
   const { t } = i18n;
   const queryClient = useQueryClient();
   const queryKey = ['verify', gtin, lot, serial, signature] as const;
+  // A secure NFC tag adds a one-time code to its URL on every tap. It is sent once: sent again
+  // later (a reload, a shared link) it would rightly look like a copied tap.
+  const tap = useRef<{ piccData: string; cmac: string } | null>(
+    search.get('picc_data') && search.get('cmac')
+      ? { piccData: search.get('picc_data')!, cmac: search.get('cmac')! }
+      : null,
+  );
 
   // One verification per page view: it records a scan, so it must not refetch on its own.
   const verification = useQuery({
     queryKey,
     queryFn: async () => {
       const position = await coarseLocation();
-      return api<VerifyResult>('/v1/verify', {
+      const result = await api<VerifyResult>('/v1/verify', {
         method: 'POST',
-        body: { gtin, lot, serial, signature: signature ?? undefined, deviceId: deviceId(), ...position },
+        body: {
+          gtin,
+          lot,
+          serial,
+          signature: signature ?? undefined,
+          deviceId: deviceId(),
+          ownerKey: ownerKeyFor({ gtin, lot, serial }),
+          ...tap.current,
+          ...position,
+        },
       });
+      // Kept through a failed attempt ("Try again" when offline); used up once the server read it.
+      tap.current = null;
+      return result;
     },
     staleTime: Infinity,
     gcTime: 10 * 60_000,
@@ -64,13 +90,39 @@ export default function Verify() {
     mutationFn: (value: string) =>
       api<VerifyResult>('/v1/verify', {
         method: 'POST',
-        body: { gtin, lot, serial, signature: signature ?? undefined, pin: value, deviceId: deviceId() },
+        // With the owner key, or the answer would not know this phone owns the unit and the key
+        // would be dropped as stale.
+        body: {
+          gtin,
+          lot,
+          serial,
+          signature: signature ?? undefined,
+          pin: value,
+          deviceId: deviceId(),
+          ownerKey: ownerKeyFor({ gtin, lot, serial }),
+        },
       }),
     onSuccess: (result) => queryClient.setQueryData(queryKey, result),
   });
 
   const result = verification.data;
   const audit = useMemo(() => (result ? auditInBrowser(result, signature) : null), [result, signature]);
+
+  useEffect(() => {
+    if (!result) return;
+    forgetStaleOwnerKey(result);
+    if (search.has('picc_data') || search.has('cmac')) {
+      setSearch(
+        (current) => {
+          const next = new URLSearchParams(current);
+          next.delete('picc_data');
+          next.delete('cmac');
+          return next;
+        },
+        { replace: true },
+      );
+    }
+  }, [result, search, setSearch]);
 
   useEffect(() => {
     if (result)
@@ -112,15 +164,40 @@ export default function Verify() {
           className="mt-4 flex gap-3 rounded-xl bg-violet-50 p-4 text-violet-900 ring-1 ring-violet-200"
         >
           <Siren className="mt-0.5 size-5 shrink-0" aria-hidden />
-          <div className="text-sm">
-            <p className="font-semibold">
+          <div className="min-w-0 text-sm">
+            <p className="flex flex-wrap items-center gap-2 font-semibold">
               {t('verify.recalled', { date: formatDate(result.lot.recall.recalledAt, i18n.lang) })}
+              {result.lot.recall.severity && (
+                <Badge tone={result.lot.recall.severity === 'low' ? 'amber' : 'rose'}>
+                  {t(`recall.${result.lot.recall.severity}`)}
+                </Badge>
+              )}
             </p>
             <p className="mt-0.5">{t('verify.recallReason', { reason: result.lot.recall.reason })}</p>
-            <p className="mt-1 font-medium">{t('verify.recallAdvice')}</p>
+            {result.lot.recall.action ? (
+              <p className="mt-1">
+                <span className="font-medium">{t('recall.what')}:</span> {result.lot.recall.action}
+              </p>
+            ) : (
+              <p className="mt-1 font-medium">{t('verify.recallAdvice')}</p>
+            )}
+            {result.lot.recall.noticeUrl && /^https?:\/\//i.test(result.lot.recall.noticeUrl) && (
+              <a
+                href={result.lot.recall.noticeUrl}
+                target="_blank"
+                rel="noopener noreferrer nofollow"
+                className="mt-1 inline-flex items-center gap-1 font-medium underline underline-offset-2"
+              >
+                {t('recall.notice')} <ExternalLink className="size-3.5" aria-hidden />
+              </a>
+            )}
           </div>
         </div>
       )}
+
+      {result.notices?.map((notice) => (
+        <NoticeBanner key={notice.id} notice={notice} />
+      ))}
 
       <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_21rem]">
         <div className="min-w-0 space-y-6">
@@ -153,6 +230,13 @@ export default function Verify() {
 
           {result.product && (
             <Passport category={result.product.category} attributes={result.product.attributes} />
+          )}
+
+          {result.product && (
+            <PassportData
+              passport={result.product.passport ?? {}}
+              repairs={result.journey.filter((event) => event.type === 'repaired').length}
+            />
           )}
 
           {result.product && result.manufacturer && result.product.links.length > 0 && (
@@ -215,6 +299,17 @@ export default function Verify() {
             />
           )}
 
+          {result.item && result.ownership && (
+            <OwnershipCard
+              result={result}
+              signature={signature}
+              onChange={(ownership) => queryClient.setQueryData(queryKey, { ...result, ownership })}
+              onUseKey={() => void verification.refetch()}
+            />
+          )}
+
+          {result.product && <SaveButton result={result} signature={signature} />}
+
           {/* Scan history describes a registered unit; a forged or unknown code has none. */}
           {result.item && (
             <div className="rounded-xl bg-white p-4 text-sm text-slate-600 ring-1 ring-slate-200">
@@ -242,6 +337,67 @@ export default function Verify() {
         </aside>
       </div>
     </div>
+  );
+}
+
+function NoticeBanner({ notice }: { notice: PublicNotice }) {
+  const { t, lang } = useI18n();
+  const counterfeit = notice.kind === 'counterfeit_warning';
+  const Icon = counterfeit ? ShieldAlert : TriangleAlert;
+  return (
+    <div
+      role="alert"
+      className={cx(
+        'mt-4 flex gap-3 rounded-xl p-4 text-sm ring-1',
+        counterfeit ? 'bg-rose-50 text-rose-900 ring-rose-200' : 'bg-amber-50 text-amber-900 ring-amber-200',
+      )}
+    >
+      <Icon className="mt-0.5 size-5 shrink-0" aria-hidden />
+      <div className="min-w-0">
+        <p className="text-xs font-semibold tracking-wide uppercase opacity-80">
+          {t(`notice.${notice.kind}`)}
+        </p>
+        <p className="mt-0.5 font-semibold">{notice.title}</p>
+        <p className="mt-1 whitespace-pre-line">{notice.body}</p>
+        <p className="mt-2 text-xs opacity-80">
+          {t('notice.from', { name: notice.publisher.name, date: formatDate(notice.publishedAt, lang) })}
+          {notice.url && /^https?:\/\//i.test(notice.url) && (
+            <>
+              {' · '}
+              <a
+                href={notice.url}
+                target="_blank"
+                rel="noopener noreferrer nofollow"
+                className="inline-flex items-center gap-1 font-medium underline underline-offset-2"
+              >
+                {t('notice.more')} <ExternalLink className="size-3" aria-hidden />
+              </a>
+            </>
+          )}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+/** Keeps the unit in "My products" on this phone, where recalls are checked on every visit. */
+function SaveButton({ result, signature }: { result: VerifyResult; signature: string | null }) {
+  const { t } = useI18n();
+  const code = result.code;
+  const [saved, setSaved] = useState(() => Boolean(findSaved(code)));
+  return (
+    <Button
+      variant="secondary"
+      icon={saved ? BookmarkCheck : Bookmark}
+      className="w-full"
+      disabled={saved}
+      onClick={() => {
+        saveProduct({ ...code, signature, name: result.product?.name ?? code.serial });
+        setSaved(true);
+      }}
+    >
+      {saved ? t('saved.saved') : t('saved.save')}
+    </Button>
   );
 }
 

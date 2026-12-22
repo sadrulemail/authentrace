@@ -1,4 +1,5 @@
 import {
+  AFTER_SALE_EVENTS,
   EVENT_TYPE_INFO,
   requiresCustody,
   type ContainerKind,
@@ -49,6 +50,8 @@ const CASE_BOUND: readonly EventType[] = ['shipped', 'received', 'sold', 'unpack
 
 /** Which units of the lot the actor may apply an event of this type to. */
 function eligibility(type: EventType, actor: Actor): { sql: string; statuses: readonly ItemStatus[] } {
+  // Work on a sold unit a customer brings in: nobody in the supply chain holds it any more.
+  if (isAfterSale(type)) return { sql: '$2::uuid IS NOT NULL', statuses: ['sold'] };
   if (type === 'received') return { sql: 'i.pending_recipient_org_id = $2', statuses: ['in_transit'] };
   if (!requiresCustody(type, actor.orgType)) return { sql: '$2::uuid IS NOT NULL', statuses: NOT_FINAL };
   if (type === 'sold') return { sql: 'i.custodian_org_id = $2', statuses: ['in_stock'] };
@@ -56,6 +59,10 @@ function eligibility(type: EventType, actor: Actor): { sql: string; statuses: re
   if (type === 'shipment_cancelled') return { sql: 'i.custodian_org_id = $2', statuses: ['in_transit'] };
   if (type === 'returned') return { sql: 'i.custodian_org_id = $2', statuses: ['sold'] };
   return { sql: 'i.custodian_org_id = $2', statuses: HANDLED_STATUSES };
+}
+
+function isAfterSale(type: EventType): boolean {
+  return (AFTER_SALE_EVENTS as readonly EventType[]).includes(type);
 }
 
 /** The condition on `i.container_id`, and its parameter when it needs one. */
@@ -68,6 +75,8 @@ function containerRule(type: EventType, containerId: string | null): { sql: stri
 const NONE_ELIGIBLE: Partial<Record<EventType, string>> = {
   received: 'Nothing from this lot is in transit to your organisation.',
   sold: 'Your organisation holds no units of this lot in stock. Receive them first.',
+  repaired: 'Only sold units can be repaired after sale.',
+  recycled: 'Only sold units can be recycled: decommission unsold stock instead.',
   shipment_cancelled: 'Your organisation has no units of this lot on their way.',
 };
 
@@ -137,9 +146,12 @@ export class CustodyService {
     if (reserved.length)
       throw badRequest(`"${reserved.join('", "')}" is set by the platform, not in event data.`);
     this.assertMayRecord(actor, input.type);
-    // A customer brings back particular units: "every unit we sold" is never what is meant.
-    if (input.type === 'returned' && !input.serials?.length) {
-      throw badRequest('List the serial numbers of the returned units.');
+    // A customer brings back (or in) particular units: "every unit we sold" is never what is meant.
+    if ((input.type === 'returned' || isAfterSale(input.type)) && !input.serials?.length) {
+      throw badRequest(`List the serial numbers of the ${input.type} units.`);
+    }
+    if (input.type === 'repaired' && !(typeof input.data?.work === 'string' && input.data.work.trim())) {
+      throw badRequest('Describe the work done in data.work, e.g. "Replaced the zip".');
     }
     const occurredAt = this.eventTime(input.occurredAt);
 
@@ -405,12 +417,22 @@ export class CustodyService {
         );
         break;
       case 'returned':
-        // The next customer can register the unit with its PIN again.
+        // The next customer can register the unit with its PIN again; the last one owns it no more.
         await tx.query(
           `UPDATE items SET status = 'in_stock', claimed_at = NULL, claimed_device_hash = NULL
            WHERE id = ANY($1::uuid[])`,
           [itemIds],
         );
+        await endOwnership(tx, itemIds, 'returned');
+        break;
+      case 'recycled':
+        // The end of the unit's life: its code must never be seen again.
+        await tx.query(
+          `UPDATE items SET status = 'decommissioned', pending_recipient_org_id = NULL, container_id = NULL
+           WHERE id = ANY($1::uuid[])`,
+          [itemIds],
+        );
+        await endOwnership(tx, itemIds, 'recycled');
         break;
       case 'packed':
         await tx.query('UPDATE items SET container_id = $2 WHERE id = ANY($1::uuid[])', [
@@ -443,8 +465,17 @@ export class CustodyService {
         break;
       }
       default:
-        // stored and inspected record what happened; custody does not change.
+        // stored, inspected and repaired record what happened; custody does not change.
         break;
     }
   }
+}
+
+/** Ends the registered ownership of units that left their owners for good. */
+async function endOwnership(tx: Queryable, itemIds: string[], reason: 'returned' | 'recycled') {
+  await tx.query(
+    `UPDATE ownerships SET ended_at = now(), end_reason = $2, transfer_code_hash = NULL, transfer_expires_at = NULL
+     WHERE item_id = ANY($1::uuid[]) AND ended_at IS NULL`,
+    [itemIds, reason],
+  );
 }

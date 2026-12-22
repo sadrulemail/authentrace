@@ -141,3 +141,48 @@ describe('assessRisk', () => {
     expect(result.reasons.map((r) => r.code)).toContain('SIGNATURE_NOT_CHECKED');
   });
 });
+
+describe('after-sale signals', () => {
+  it('trusts a fresh NFC tap and flags copied or forged ones', () => {
+    const verified = assessRisk(input({ nfc: { status: 'verified', counter: 12 } }));
+    expect(verified.verdict).toBe('authentic');
+    expect(verified.reasons.find((r) => r.code === 'NFC_TAG_VERIFIED')?.message).toContain('tap 12');
+    expect(assessRisk(input({ nfc: { status: 'replayed', counter: 12 } })).verdict).toBe('suspicious');
+    expect(assessRisk(input({ nfc: { status: 'not_paired' } })).verdict).toBe('suspicious');
+    expect(assessRisk(input({ nfc: { status: 'invalid' } })).verdict).toBe('counterfeit');
+    expect(codes({ nfc: { status: 'none' } })).not.toContain('NFC_TAG_VERIFIED');
+  });
+
+  it('knows the registered owner, and warns others about a stolen unit', () => {
+    expect(codes({ ownership: { youOwn: true, stolen: false } })).toContain('OWNER_VERIFIED');
+    const stolen = assessRisk(input({ ownership: { youOwn: false, stolen: true } }));
+    expect(stolen.verdict).toBe('suspicious');
+    expect(stolen.reasons.map((r) => r.code)).toContain('REPORTED_STOLEN');
+    // The owner's own scan of a unit they reported stolen is no warning to them.
+    expect(assessRisk(input({ ownership: { youOwn: true, stolen: true } })).verdict).toBe('authentic');
+  });
+
+  it('treats the PIN of an earlier owner as a caution, not a copy', () => {
+    const result = assessRisk(input({ pin: 'previous_owner' }));
+    expect(result.verdict).toBe('caution');
+    expect(result.reasons.map((r) => r.code)).toContain('PIN_PREVIOUS_OWNER');
+  });
+
+  it('calls a recycled unit’s code a counterfeit with its own reason', () => {
+    const recycled = assessRisk(input({ itemStatus: 'decommissioned', endOfLife: 'recycled' }));
+    expect(recycled.verdict).toBe('counterfeit');
+    expect(recycled.reasons.map((r) => r.code)).toEqual(['CODE_RECYCLED']);
+    expect(codes({ itemStatus: 'decommissioned' })).toEqual(['CODE_DECOMMISSIONED']);
+  });
+
+  it('keeps a recall above every reassurance', () => {
+    const result = assessRisk(
+      input({
+        batch: { recalled: true, recallReason: 'Contamination', expiresOn: null, targetMarket: 'BD' },
+        nfc: { status: 'verified', counter: 3 },
+        ownership: { youOwn: true, stolen: false },
+      }),
+    );
+    expect(result.verdict).toBe('recalled');
+  });
+});

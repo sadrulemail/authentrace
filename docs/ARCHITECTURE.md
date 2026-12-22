@@ -143,13 +143,17 @@ sequenceDiagram
 
 The verdict is the most severe reason found:
 
-| Verdict       | Reasons                                                                                                           |
-| ------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `counterfeit` | `UNKNOWN_CODE`, `INVALID_SIGNATURE`, `CODE_DECOMMISSIONED`, `PIN_ALREADY_CLAIMED`                                 |
-| `recalled`    | `BATCH_RECALLED`                                                                                                  |
-| `suspicious`  | `CLONE_SUSPECTED` (more than `RISK_MAX_DEVICES` devices), `IMPOSSIBLE_TRAVEL`, `MARKET_DIVERSION`, `PIN_MISMATCH` |
-| `caution`     | `EXPIRED`, `TEMPERATURE_EXCURSION` (outside the product's storage range), `NOT_RELEASED_FOR_SALE`                 |
-| `authentic`   | `GENUINE_CODE`, `FIRST_VERIFICATION`, `PIN_CLAIMED`, `PIN_CONFIRMED`, `SIGNATURE_NOT_CHECKED`                     |
+| Verdict       | Reasons                                                                                                                                                                        |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `counterfeit` | `UNKNOWN_CODE`, `INVALID_SIGNATURE`, `CODE_DECOMMISSIONED`, `CODE_RECYCLED`, `PIN_ALREADY_CLAIMED`, `NFC_TAG_INVALID`                                                          |
+| `recalled`    | `BATCH_RECALLED`                                                                                                                                                               |
+| `suspicious`  | `CLONE_SUSPECTED` (more than `RISK_MAX_DEVICES` devices), `IMPOSSIBLE_TRAVEL`, `MARKET_DIVERSION`, `PIN_MISMATCH`, `NFC_TAG_REPLAYED`, `NFC_TAG_NOT_PAIRED`, `REPORTED_STOLEN` |
+| `caution`     | `EXPIRED`, `TEMPERATURE_EXCURSION` (outside the product's storage range), `NOT_RELEASED_FOR_SALE`, `PIN_PREVIOUS_OWNER`                                                        |
+| `authentic`   | `GENUINE_CODE`, `FIRST_VERIFICATION`, `PIN_CLAIMED`, `PIN_CONFIRMED`, `SIGNATURE_NOT_CHECKED`, `NFC_TAG_VERIFIED`, `OWNER_VERIFIED`                                            |
+
+The result also carries the product's structured passport, the recall's risk level and advice,
+live counterfeit warnings and safety notices about the product, the unit's ownership as this phone
+sees it, and the NFC check.
 
 Every scan is stored, with the device id as an HMAC and coordinates rounded to about 1 km. Flagged
 scans appear as alerts for the manufacturer (including unknown serials under its GTINs), for the
@@ -163,7 +167,8 @@ organisations currently holding the units, and for regulators.
 | `manufacturer`             | Register products and lots, print labels, record events, recall its own lots |
 | `distributor`, `logistics` | Receive, store, inspect, ship and decommission the units they hold           |
 | `retailer`                 | The above, plus sell to consumers                                            |
-| `regulator`                | See every lot and scan, inspect, decommission and recall                     |
+| `regulator`                | See every lot and scan, inspect, decommission, recall and publish notices    |
+| `service`                  | Look up sold units by code; record repairs and recycling on them             |
 
 Within an organisation, users are `admin`, `operator` or `viewer` (read-only). A partner sees a lot
 once it has handled, held or been sent units of it. Lot attributes are never public.
@@ -229,6 +234,24 @@ SSCC in `data.sscc`; the per-lot hash chains are unchanged and EPCIS exports tur
 `AggregationEvent`s. Workflows lock the lots (in id order) before the case, the same order as a
 single-lot decommission, so concurrent operations cannot deadlock.
 
+## After the sale
+
+- **Ownership** (`ownerships`): one open row per unit with the owner number, an HMAC of the owner
+  key, the bound device (HMAC) and an optional transfer code (HMAC, expiry, attempt count). The
+  ledger records `owner_registered` and `ownership_transferred`, signed by the platform organisation
+  and carrying only the owner number. `returned` and `recycled` close the open row.
+- **Secure NFC tags** (`nfc_tags`): unit, UID, last accepted read counter and tap. Keys are not
+  stored: each is derived from the master key (HKDF `authentrace/nfc/v1`, then HMAC of the
+  organisation and UID), so the encoding file can be produced again. A tap is accepted only with a
+  counter above the last one (`UPDATE … WHERE read_counter < $2`), which makes replays fail even
+  under concurrent taps; reloading the same tap on the same phone within 30 minutes stays verified.
+- **Repairs and recycling** are custody-free events on sold units: `repaired` keeps the unit sold,
+  `recycled` decommissions it with `data.endOfLife = recycled`.
+- **Notices** (`product_notices`) belong to a product and its publisher, and are withdrawn rather
+  than deleted.
+- **Passport** (`products.passport`, JSON): validated by a strict schema, plus cross-field checks in
+  `packages/core/src/passport.ts` (shares at most 100 %, no repeated materials, CAS check digits).
+
 ## Data model
 
 ```mermaid
@@ -252,6 +275,9 @@ erDiagram
   webhooks ||--o{ webhook_deliveries : sends
   users ||--o{ emails : "are sent"
   organizations ||--o{ epcis_captures : "sent in"
+  items ||--o{ ownerships : "owned through"
+  items ||--o| nfc_tags : "carries"
+  products ||--o{ product_notices : "warned about in"
 ```
 
 `batches` is the database name for lots. `settings` holds platform state such as the registry
@@ -260,16 +286,17 @@ versioned migrations at start-up.
 
 ## Standards alignment
 
-| Standard or regulation              | How AuthenTrace supports it                                                          |
-| ----------------------------------- | ------------------------------------------------------------------------------------ |
-| GS1 Digital Link, Sunrise 2027      | QR codes are Digital Link URIs carrying GTIN, lot and serial                         |
-| GS1 EPCIS 2.0 / CBV 2.0             | Event model follows CBV business steps; JSON-LD capture, queries and export          |
-| GS1 Digital Link resolver           | `linkType` redirects, RFC 9264 linksets, `/.well-known/gs1resolver`                  |
-| GS1 SSCC (AI 00)                    | Cases and pallets with SSCCs, Digital Link labels, EPCIS aggregation events          |
-| Standard Webhooks                   | Signed webhook messages with ids and timestamps, secret rotation                     |
-| EU ESPR Digital Product Passport    | Category templates, e.g. textiles: fibre composition, recycled content, care, repair |
-| US DSCSA, EU FMD, DGDA (Bangladesh) | Serialised units, verification at the point of sale, recall propagation              |
-| US FSMA 204                         | CTEs with key data elements; sortable spreadsheet export (`/v1/exports/fsma204`)     |
+| Standard or regulation              | How AuthenTrace supports it                                                                             |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| GS1 Digital Link, Sunrise 2027      | QR codes are Digital Link URIs carrying GTIN, lot and serial                                            |
+| GS1 EPCIS 2.0 / CBV 2.0             | Event model follows CBV business steps; JSON-LD capture, queries and export                             |
+| GS1 Digital Link resolver           | `linkType` redirects, RFC 9264 linksets, `/.well-known/gs1resolver`                                     |
+| GS1 SSCC (AI 00)                    | Cases and pallets with SSCCs, Digital Link labels, EPCIS aggregation events                             |
+| Standard Webhooks                   | Signed webhook messages with ids and timestamps, secret rotation                                        |
+| EU ESPR Digital Product Passport    | Materials, substances of concern, packaging, repairability, end of life; per-unit repairs and ownership |
+| NXP NTAG 424 DNA (SUN, AN12196)     | Secure NFC tags: AES-CMAC one-time codes checked against a monotonic read counter                       |
+| US DSCSA, EU FMD, DGDA (Bangladesh) | Serialised units, verification at the point of sale, recall propagation                                 |
+| US FSMA 204                         | CTEs with key data elements; sortable spreadsheet export (`/v1/exports/fsma204`)                        |
 
 AuthenTrace provides the data and evidence these frameworks ask for. Compliance itself depends on
 how an operator deploys and runs it.

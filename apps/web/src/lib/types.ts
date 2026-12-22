@@ -8,10 +8,14 @@ import type {
   EventType,
   Hex,
   ItemStatus,
+  NfcStatus,
+  NoticeKind,
   OrgType,
   ProductCategory,
   ProductLink,
+  ProductPassport,
   ReasonCode,
+  RecallSeverity,
   ReportCategory,
   ReportStatus,
   Verdict,
@@ -138,6 +142,8 @@ export interface Product {
   imageUrl: string | null;
   /** GS1 Digital Link resolver records. */
   links: ProductLink[];
+  /** Materials, substances of concern, packaging, repair and recycling. */
+  passport: ProductPassport;
   manufacturer: { id: string; name: string; country: string };
   lotCount: number;
   createdAt: string;
@@ -163,10 +169,26 @@ export interface LotSummary {
   packableUnits?: number;
 }
 
+export interface RecallProgress {
+  soldUnits: number;
+  unitsScannedSince: number;
+  registeredOwners: number;
+  ownersReached: number;
+  unitsWithdrawnSince: number;
+}
+
 export interface LotDetail extends LotSummary {
   attributes: Attributes;
   headHash: Hex;
-  recall: { reason: string; recalledAt: string; txHash: string | null } | null;
+  recall: {
+    reason: string;
+    recalledAt: string;
+    txHash: string | null;
+    severity: RecallSeverity | null;
+    action: string | null;
+    noticeUrl: string | null;
+    progress: RecallProgress;
+  } | null;
   statusCounts: Record<ItemStatus, number>;
   custody: Array<{ orgId: string; orgName: string; orgType: OrgType; status: ItemStatus; count: number }>;
   events: LedgerEvent[];
@@ -224,6 +246,97 @@ export interface LotIntegrity {
   };
 }
 
+export interface NfcTag {
+  serial: string;
+  uid: string;
+  lastCounter: number | null;
+  lastTapAt: string | null;
+  pairedAt: string;
+}
+
+export interface Notice {
+  id: string;
+  kind: NoticeKind;
+  title: string;
+  body: string;
+  url: string | null;
+  publishedAt: string;
+  withdrawnAt: string | null;
+  publisher: { id: string; name: string; type: OrgType };
+  product: { id: string; name: string; gtin: string };
+}
+
+export type PublicNotice = Pick<Notice, 'id' | 'kind' | 'title' | 'body' | 'url' | 'publishedAt'> & {
+  publisher: { name: string; type: OrgType };
+};
+
+export interface PublicAlert {
+  kind: 'recall' | NoticeKind;
+  id: string;
+  at: string;
+  product: { name: string; gtin: string; category: ProductCategory };
+  manufacturer: { name: string; country: string };
+  lot: string | null;
+  title: string;
+  body: string | null;
+  severity: RecallSeverity | null;
+  url: string | null;
+  publisher: string;
+}
+
+export interface WatchedLot {
+  gtin: string;
+  lot: string;
+  recall: {
+    reason: string;
+    recalledAt: string;
+    severity: RecallSeverity | null;
+    action: string | null;
+  } | null;
+  notices: Array<Pick<PublicNotice, 'kind' | 'title' | 'publishedAt'>>;
+}
+
+export interface OwnershipSummary {
+  registered: boolean;
+  ownerNo: number | null;
+  owners: number;
+  since: string | null;
+  stolen: boolean;
+}
+
+export interface OwnerView extends OwnershipSummary {
+  transfer: { expiresAt: string } | null;
+}
+
+export interface ScanOwnership extends OwnerView {
+  youOwn: boolean;
+  previousOwnerDevice: boolean;
+}
+
+export interface UnitView {
+  id: string;
+  serial: string;
+  status: ItemStatus;
+  holder: { id: string; name: string; type: OrgType };
+  pendingRecipient: { id: string; name: string } | null;
+  container: { id: string; sscc: string } | null;
+  pinRegistered: boolean;
+  product: { id: string; name: string; gtin: string; category: ProductCategory };
+  manufacturer: { id: string; name: string };
+  lot: {
+    id: string;
+    lot: string;
+    status: 'active' | 'recalled';
+    expiresOn: string | null;
+    recall: { reason: string; recalledAt: string } | null;
+  };
+  ownership: OwnershipSummary;
+  nfc: Omit<NfcTag, 'serial'> | null;
+  scans: { total: number; devices: number; flagged: number; lastAt: string | null };
+  events: LedgerEvent[];
+  permissions: { recordService: boolean; viewLot: boolean };
+}
+
 export interface RiskReason {
   code: ReasonCode;
   verdict: Verdict;
@@ -250,6 +363,7 @@ export interface VerifyResult {
     attributes: Attributes;
     imageUrl: string | null;
     links: ProductLink[];
+    passport?: ProductPassport;
   } | null;
   manufacturer: { id: string; name: string; country: string; publicKey: Hex; fingerprint: string } | null;
   lot: {
@@ -260,7 +374,14 @@ export interface VerifyResult {
     originCountry: string;
     targetMarket: string | null;
     status: 'active' | 'recalled';
-    recall: { reason: string; recalledAt: string | null; txHash: string | null } | null;
+    recall: {
+      reason: string;
+      recalledAt: string | null;
+      txHash: string | null;
+      severity?: RecallSeverity | null;
+      action?: string | null;
+      noticeUrl?: string | null;
+    } | null;
   } | null;
   item: { serial: string; status: ItemStatus; claimed: boolean } | null;
   journey: LedgerEvent[];
@@ -272,6 +393,10 @@ export interface VerifyResult {
     onChainEvents: number;
     proofsValid: boolean;
   } | null;
+  /** Counterfeit warnings and safety notices in force for the product. */
+  notices?: PublicNotice[];
+  ownership?: ScanOwnership | null;
+  nfc?: { status: NfcStatus; counter: number | null } | null;
   chain: ChainInfo;
   checkedAt: string;
 }

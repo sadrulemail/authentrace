@@ -11,6 +11,7 @@ import {
   Menu,
   Package,
   Plug,
+  ScanSearch,
   Truck,
   UserRound,
   Users,
@@ -24,15 +25,24 @@ import { Logo } from '../../components/Logo';
 import { cx } from '../../components/ui';
 import { useAuth, useUser } from '../../lib/auth';
 
-const NAV: Array<{ to: string; label: string; icon: LucideIcon; end?: boolean; adminOnly?: boolean }> = [
+const NAV: Array<{
+  to: string;
+  label: string;
+  icon: LucideIcon;
+  end?: boolean;
+  adminOnly?: boolean;
+  /** Pages about stock and its scans: a repair and recycling partner holds no stock. */
+  supplyChain?: boolean;
+}> = [
   { to: '/app', label: 'Dashboard', icon: LayoutDashboard, end: true },
-  { to: '/app/products', label: 'Products', icon: Package },
-  { to: '/app/lots', label: 'Lots', icon: Boxes },
-  { to: '/app/containers', label: 'Cases and pallets', icon: Container },
-  { to: '/app/shipments', label: 'Shipments', icon: Truck },
-  { to: '/app/analytics', label: 'Scan analytics', icon: ChartColumn },
-  { to: '/app/alerts', label: 'Counterfeit alerts', icon: Bell },
-  { to: '/app/reports', label: 'Consumer reports', icon: Inbox },
+  { to: '/app/units', label: 'Unit lookup', icon: ScanSearch },
+  { to: '/app/products', label: 'Products', icon: Package, supplyChain: true },
+  { to: '/app/lots', label: 'Lots', icon: Boxes, supplyChain: true },
+  { to: '/app/containers', label: 'Cases and pallets', icon: Container, supplyChain: true },
+  { to: '/app/shipments', label: 'Shipments', icon: Truck, supplyChain: true },
+  { to: '/app/analytics', label: 'Scan analytics', icon: ChartColumn, supplyChain: true },
+  { to: '/app/alerts', label: 'Counterfeit alerts', icon: Bell, supplyChain: true },
+  { to: '/app/reports', label: 'Consumer reports', icon: Inbox, supplyChain: true },
   { to: '/app/anchors', label: 'Blockchain anchors', icon: Blocks },
   { to: '/app/partners', label: 'Partners', icon: Building2 },
   { to: '/app/team', label: 'Team', icon: Users },
@@ -53,27 +63,29 @@ export default function PortalLayout() {
         </Link>
       </div>
       <nav className="flex-1 space-y-0.5 px-3 py-2" aria-label="Portal">
-        {NAV.filter((item) => !item.adminOnly || user.role === 'admin').map(
-          ({ to, label, icon: Icon, end }) => (
-            <NavLink
-              key={to}
-              to={to}
-              end={end}
-              onClick={() => setOpen(false)}
-              className={({ isActive }) =>
-                cx(
-                  'flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors',
-                  isActive
-                    ? 'bg-teal-50 text-teal-800'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900',
-                )
-              }
-            >
-              <Icon className="size-4" aria-hidden />
-              {label}
-            </NavLink>
-          ),
-        )}
+        {NAV.filter(
+          (item) =>
+            (!item.adminOnly || user.role === 'admin') &&
+            !(item.supplyChain && user.organization.type === 'service'),
+        ).map(({ to, label, icon: Icon, end }) => (
+          <NavLink
+            key={to}
+            to={to}
+            end={end}
+            onClick={() => setOpen(false)}
+            className={({ isActive }) =>
+              cx(
+                'flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors',
+                isActive
+                  ? 'bg-teal-50 text-teal-800'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900',
+              )
+            }
+          >
+            <Icon className="size-4" aria-hidden />
+            {label}
+          </NavLink>
+        ))}
       </nav>
       <div className="border-t border-slate-200 p-4">
         <div className="flex items-start gap-3">

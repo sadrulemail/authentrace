@@ -33,6 +33,15 @@ This guide covers the concepts and the common flows.
 | ------ | ------------------------------------- | ---------------------------------------------------------------- |
 | POST   | `/v1/verify`                          | Verify a unit and record the scan (what every QR scan calls)     |
 | POST   | `/v1/reports`                         | Report a problem with a product; returns a reference             |
+| POST   | `/v1/ownership/register`              | [Register a sold unit](#owner-registry) to its buyer             |
+| POST   | `/v1/ownership/status`                | The owner's view of a unit (needs the owner key)                 |
+| POST   | `/v1/ownership/transfer`              | Create a one-time transfer code (owner key)                      |
+| POST   | `/v1/ownership/transfer/cancel`       | Cancel the open transfer code (owner key)                        |
+| POST   | `/v1/ownership/accept`                | Take a unit over with its transfer code                          |
+| POST   | `/v1/ownership/stolen`                | Report a unit stolen, or found again (owner key)                 |
+| GET    | `/v1/public/alerts`                   | Recalled lots and live notices (`q`, `kind`, paging)             |
+| POST   | `/v1/public/watch`                    | Recall and notice status of up to 50 lots (records no scan)      |
+| GET    | `/v1/public/products/:gtin/passport`  | A product's structured passport                                  |
 | GET    | `/01/{gtin}[/10/{lot}[/21/{serial}]]` | [GS1 Digital Link resolver](#gs1-digital-link-resolver)          |
 | GET    | `/.well-known/gs1resolver`            | Resolver description file                                        |
 | GET    | `/v1/public/anchors/:root`            | An anchored Merkle root with all its event hashes                |
@@ -68,45 +77,53 @@ This guide covers the concepts and the common flows.
 
 The **Scope** column is what an [API key](#api-keys) needs; signed-in users need none.
 
-| Method | Path                                 | Scope            | Purpose                                                           |
-| ------ | ------------------------------------ | ---------------- | ----------------------------------------------------------------- |
-| GET    | `/v1/organizations`                  | `read`           | Partner directory                                                 |
-| GET    | `/v1/products`                       | `read`           | Products (`category`, `search` filters, paging)                   |
-| POST   | `/v1/products`                       | `products:write` | Register a product (manufacturers)                                |
-| GET    | `/v1/products/:id`                   | `read`           | One product                                                       |
-| PATCH  | `/v1/products/:id`                   | `products:write` | Edit a product's passport and resolver links                      |
-| GET    | `/v1/lots`                           | `read`           | Lots visible to you (`status`, `productId`, `packable`, `search`) |
-| POST   | `/v1/lots`                           | `lots:write`     | Register a lot: serialises and signs every unit (manufacturers)   |
-| GET    | `/v1/lots/:id`                       | `read`           | Lot detail: custody, status counts, full history with proofs      |
-| GET    | `/v1/lots/:id/items`                 | `read`           | Units (`status`, `heldByMe` filters)                              |
-| GET    | `/v1/lots/:id/labels`                | `labels:read`    | Signed QR codes (SVG) and PINs for printing (the manufacturer)    |
-| POST   | `/v1/lots/:id/events`                | `events:write`   | Record one custody event, from `shipped` to `returned`            |
-| POST   | `/v1/lots/:id/recall`                | `recalls:write`  | Recall a lot (manufacturer or regulator); published on-chain      |
-| GET    | `/v1/lots/:id/integrity`             | `read`           | Ledger audit: hashes, links, signatures, proofs, on-chain roots   |
-| GET    | `/v1/lots/:id/epcis`                 | `read`           | GS1 EPCIS 2.0 JSON-LD export                                      |
-| POST   | `/v1/epcis/capture`                  | `events:write`   | [Record the events of an EPCIS 2.0 document](#epcis)              |
-| GET    | `/v1/epcis/events`                   | `read`           | [Query events](#query) as EPCIS 2.0                               |
-| GET    | `/v1/shipments`                      | `read`           | [Shipments](#shipments) on their way (`direction`)                |
-| GET    | `/v1/shipments/:id`                  | `read`           | One shipment with its serial numbers                              |
-| POST   | `/v1/shipments/:id/receive`          | `events:write`   | Receive all of it, or only some `serials`                         |
-| POST   | `/v1/shipments/:id/cancel`           | `events:write`   | Take back what has not arrived, or only some `serials`            |
-| GET    | `/v1/exports/fsma204`                | `read`           | [FSMA 204 sortable spreadsheet](#fsma-204-sortable-spreadsheet)   |
-| GET    | `/v1/containers`                     | `read`           | [Cases and pallets](#cases-and-pallets) (`status` filter)         |
-| POST   | `/v1/containers`                     | `events:write`   | Pack units into a new case or pallet                              |
-| GET    | `/v1/containers/:id`                 | `read`           | Contents and history                                              |
-| GET    | `/v1/containers/sscc/:sscc`          | `read`           | Look a case up by its scanned SSCC                                |
-| GET    | `/v1/containers/:id/label`           | `read`           | Logistic label: SSCC QR code (SVG) and contents                   |
-| POST   | `/v1/containers/:id/ship`            | `events:write`   | Ship a case with everything in it                                 |
-| POST   | `/v1/containers/:id/receive`         | `events:write`   | Receive a case shipped to you                                     |
-| POST   | `/v1/containers/:id/cancel-shipment` | `events:write`   | Take back a case that has not arrived                             |
-| POST   | `/v1/containers/:id/unpack`          | `events:write`   | Unpack a case: its units become loose stock                       |
-| GET    | `/v1/reports`                        | `read`           | Consumer reports on your products or stock (`status`, `category`) |
-| PATCH  | `/v1/reports/:id`                    | `reports:write`  | Change a report's status, with a note                             |
-| GET    | `/v1/stats`                          | `read`           | Dashboard figures                                                 |
-| GET    | `/v1/analytics/scans`                | `read`           | Scans over `days` (30, 90, 365), optionally of one `productId`    |
-| GET    | `/v1/alerts`                         | `read`           | Flagged scans (`verdict` filter)                                  |
-| GET    | `/v1/anchors`                        | `read`           | Anchored Merkle roots and pending event count                     |
-| POST   | `/v1/anchors/run`                    | (people only)    | Anchor pending events now                                         |
+| Method | Path                                  | Scope            | Purpose                                                           |
+| ------ | ------------------------------------- | ---------------- | ----------------------------------------------------------------- |
+| GET    | `/v1/organizations`                   | `read`           | Partner directory                                                 |
+| GET    | `/v1/products`                        | `read`           | Products (`category`, `search` filters, paging)                   |
+| POST   | `/v1/products`                        | `products:write` | Register a product (manufacturers)                                |
+| GET    | `/v1/products/:id`                    | `read`           | One product                                                       |
+| PATCH  | `/v1/products/:id`                    | `products:write` | Edit a product's passport and resolver links                      |
+| GET    | `/v1/lots`                            | `read`           | Lots visible to you (`status`, `productId`, `packable`, `search`) |
+| POST   | `/v1/lots`                            | `lots:write`     | Register a lot: serialises and signs every unit (manufacturers)   |
+| GET    | `/v1/lots/:id`                        | `read`           | Lot detail: custody, status counts, full history with proofs      |
+| GET    | `/v1/lots/:id/items`                  | `read`           | Units (`status`, `heldByMe` filters)                              |
+| GET    | `/v1/lots/:id/labels`                 | `labels:read`    | Signed QR codes (SVG) and PINs for printing (the manufacturer)    |
+| POST   | `/v1/lots/:id/events`                 | `events:write`   | Record one custody event, from `shipped` to `returned`            |
+| POST   | `/v1/lots/:id/recall`                 | `recalls:write`  | Recall a lot (manufacturer or regulator); published on-chain      |
+| GET    | `/v1/lots/:id/nfc-tags`               | `read`           | [Secure NFC tags](#secure-nfc-tags) paired with the lot's units   |
+| POST   | `/v1/lots/:id/nfc-tags`               | `lots:write`     | Pair tags with units by UID (the lot's manufacturer)              |
+| GET    | `/v1/lots/:id/nfc-tags/encoding`      | `labels:read`    | Tag encoding data and keys (`format=json` or `csv`); audited      |
+| GET    | `/v1/units/:gtin/:lot/:serial`        | `read`           | One unit: holder, journey, ownership, NFC tag, scans              |
+| POST   | `/v1/units/:gtin/:lot/:serial/events` | `events:write`   | Record a `repaired` or `recycled` unit (sold units)               |
+| GET    | `/v1/products/:id/notices`            | `read`           | Counterfeit warnings and safety notices, withdrawn ones included  |
+| POST   | `/v1/products/:id/notices`            | `recalls:write`  | Publish a notice (the product's manufacturer or a regulator)      |
+| POST   | `/v1/notices/:id/withdraw`            | `recalls:write`  | Take a notice off the public pages                                |
+| GET    | `/v1/lots/:id/integrity`              | `read`           | Ledger audit: hashes, links, signatures, proofs, on-chain roots   |
+| GET    | `/v1/lots/:id/epcis`                  | `read`           | GS1 EPCIS 2.0 JSON-LD export                                      |
+| POST   | `/v1/epcis/capture`                   | `events:write`   | [Record the events of an EPCIS 2.0 document](#epcis)              |
+| GET    | `/v1/epcis/events`                    | `read`           | [Query events](#query) as EPCIS 2.0                               |
+| GET    | `/v1/shipments`                       | `read`           | [Shipments](#shipments) on their way (`direction`)                |
+| GET    | `/v1/shipments/:id`                   | `read`           | One shipment with its serial numbers                              |
+| POST   | `/v1/shipments/:id/receive`           | `events:write`   | Receive all of it, or only some `serials`                         |
+| POST   | `/v1/shipments/:id/cancel`            | `events:write`   | Take back what has not arrived, or only some `serials`            |
+| GET    | `/v1/exports/fsma204`                 | `read`           | [FSMA 204 sortable spreadsheet](#fsma-204-sortable-spreadsheet)   |
+| GET    | `/v1/containers`                      | `read`           | [Cases and pallets](#cases-and-pallets) (`status` filter)         |
+| POST   | `/v1/containers`                      | `events:write`   | Pack units into a new case or pallet                              |
+| GET    | `/v1/containers/:id`                  | `read`           | Contents and history                                              |
+| GET    | `/v1/containers/sscc/:sscc`           | `read`           | Look a case up by its scanned SSCC                                |
+| GET    | `/v1/containers/:id/label`            | `read`           | Logistic label: SSCC QR code (SVG) and contents                   |
+| POST   | `/v1/containers/:id/ship`             | `events:write`   | Ship a case with everything in it                                 |
+| POST   | `/v1/containers/:id/receive`          | `events:write`   | Receive a case shipped to you                                     |
+| POST   | `/v1/containers/:id/cancel-shipment`  | `events:write`   | Take back a case that has not arrived                             |
+| POST   | `/v1/containers/:id/unpack`           | `events:write`   | Unpack a case: its units become loose stock                       |
+| GET    | `/v1/reports`                         | `read`           | Consumer reports on your products or stock (`status`, `category`) |
+| PATCH  | `/v1/reports/:id`                     | `reports:write`  | Change a report's status, with a note                             |
+| GET    | `/v1/stats`                           | `read`           | Dashboard figures                                                 |
+| GET    | `/v1/analytics/scans`                 | `read`           | Scans over `days` (30, 90, 365), optionally of one `productId`    |
+| GET    | `/v1/alerts`                          | `read`           | Flagged scans (`verdict` filter)                                  |
+| GET    | `/v1/anchors`                         | `read`           | Anchored Merkle roots and pending event count                     |
+| POST   | `/v1/anchors/run`                     | (people only)    | Anchor pending events now                                         |
 
 ### Integrations (administrators, people only)
 
@@ -188,6 +205,46 @@ const ok =
 
 Then confirm the root on-chain with `AuthenticityRegistry.isAnchored(root)` or
 `verifyEvent(root, eventHash, proof)`.
+
+## Owner registry
+
+A sold unit can be registered to its buyer. Nothing personal is stored: the owner is whoever holds
+the **owner key**, a random 32-character key the API returns once and the web app keeps on the phone.
+
+```bash
+# Register with the scratch-off PIN (or without a PIN, from the device that claimed it)
+curl -s -X POST $API/v1/ownership/register -H 'content-type: application/json' \
+  -d '{"gtin":"…","lot":"…","serial":"…","pin":"ABCD-EFGH","deviceId":"…"}'
+# → { "registered": true, "ownerNo": 1, "owners": 1, …, "ownerKey": "…" }
+
+# Pass it on: a code valid for 7 days, cancelled after 5 wrong attempts
+curl -s -X POST $API/v1/ownership/transfer -d '{"gtin":"…","lot":"…","serial":"…","ownerKey":"…"}'
+# → { …, "transferCode": "7KQ2M-X9D4P" }
+
+# The new owner accepts it and gets a new owner key; the old one stops working
+curl -s -X POST $API/v1/ownership/accept -d '{"gtin":"…","lot":"…","serial":"…","transferCode":"7KQ2M-X9D4P","deviceId":"…"}'
+```
+
+Send the owner key with `/v1/verify` (`ownerKey`) to be recognised as the owner: the scan then says
+so, and moves the ownership to that phone. Registration and transfers are signed ledger records
+(`owner_registered`, `ownership_transferred`); a return to a shop or recycling ends the ownership.
+
+## Secure NFC tags
+
+NXP NTAG 424 DNA tags compute a new AES-CMAC over their UID and a read counter on every tap
+(Secure Unique NFC, AN12196). Pair tags with units, then encode each tag with the URL template and
+keys from the encoding file:
+
+```bash
+curl -s -X POST $API/v1/lots/$LOT/nfc-tags -H "authorization: Bearer $TOKEN" \
+  -d '{"tags":[{"serial":"000001","uid":"04A15C017A2B80"}]}'
+curl -s "$API/v1/lots/$LOT/nfc-tags/encoding?format=csv" -H "authorization: Bearer $TOKEN" > tags.csv
+```
+
+A tap opens `…/01/{gtin}/10/{lot}/21/{serial}?sig=…&picc_data=…&cmac=…`; the web app sends
+`piccData` and `cmac` to `/v1/verify` once, then removes them from the address bar. The verdict
+reasons are `NFC_TAG_VERIFIED`, `NFC_TAG_REPLAYED` (a counter already seen: a copied link),
+`NFC_TAG_INVALID` (wrong keys or UID: not the original tag) and `NFC_TAG_NOT_PAIRED`.
 
 ## Shipments
 

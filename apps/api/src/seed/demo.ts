@@ -1,6 +1,7 @@
 import { completeGtin, type EventLocation, type OrgType } from '@authentrace/core';
 import type { Queryable } from '../db/client.js';
 import type { Actor } from '../domain.js';
+import { createSunMessage } from '../lib/sdm.js';
 import type { RecordEventInput } from '../services/custody.js';
 import type { Services } from '../services/index.js';
 import type { Logger } from '../services/util.js';
@@ -8,8 +9,10 @@ import type { Logger } from '../services/util.js';
 /**
  * Demo data: three manufacturers (pharma, garment exporter, dairy), their partners, and a month
  * of supply chain history with the cases the platform exists for: a cloned QR code, a forged
- * code, an unknown serial, a recalled lot and a cold-chain failure. All organisations are
- * fictional and every GTIN uses the GS1 restricted-circulation prefix 02 (internal use only).
+ * code, an unknown serial, a recalled lot and a cold-chain failure. After sale: registered and
+ * transferred owners, a repair, a recycled unit, secure NFC tags and a counterfeit warning. All
+ * organisations are fictional and every GTIN uses the GS1 restricted-circulation prefix 02
+ * (internal use only).
  */
 
 export const DEMO_PASSWORD = process.env.SEED_PASSWORD || 'Demo#2026';
@@ -29,6 +32,7 @@ export const DEMO_ACCOUNTS = [
     organization: 'National Drug Regulatory Authority (demo)',
     type: 'regulator',
   },
+  { email: 'workshop@reloop.test', organization: 'ReLoop Repair & Recycling', type: 'service' },
 ] as const;
 
 const PLACES = {
@@ -39,6 +43,7 @@ const PLACES = {
   chattogramPort: { name: 'Chattogram Port, container yard 4', country: 'BD', lat: 22.31, lng: 91.8 },
   hamburg: { name: 'Nordic Outfitters DC, Hamburg', country: 'DE', lat: 53.55, lng: 9.99 },
   berlin: { name: 'Nordic Outfitters, Berlin Mitte', country: 'DE', lat: 52.52, lng: 13.4 },
+  reloop: { name: 'ReLoop workshop, Berlin Kreuzberg', country: 'DE', lat: 52.5, lng: 13.42 },
   bogura: { name: 'Harvest Valley dairy, Bogura', country: 'BD', lat: 24.85, lng: 89.37 },
   gulshan: { name: 'FreshMart Superstore, Gulshan, Dhaka', country: 'BD', lat: 23.79, lng: 90.41 },
 } satisfies Record<string, EventLocation>;
@@ -79,6 +84,9 @@ export async function seedDemoData(services: Services, log: Logger): Promise<voi
     verification,
     anchors,
     reports,
+    ownership,
+    notices,
+    nfc,
     db,
     vault,
   } = services;
@@ -140,6 +148,7 @@ export async function seedDemoData(services: Services, log: Logger): Promise<voi
     'BD',
     'inspector@ndra.test',
   );
+  const reloop = await partner('ReLoop Repair & Recycling', 'service', 'DE', 'workshop@reloop.test');
 
   const record = (
     actor: Actor,
@@ -189,6 +198,18 @@ export async function seedDemoData(services: Services, log: Logger): Promise<voi
         lang: 'en',
       },
     ],
+    passport: {
+      packaging: [
+        { material: 'Folding carton (paperboard)', weightGrams: 14, recyclable: true, recycledShare: 60 },
+        { material: 'PVC / aluminium blister strips', weightGrams: 22, recyclable: false },
+        { material: 'Paper leaflet', weightGrams: 3, recyclable: true },
+      ],
+      recycling: {
+        instructions:
+          'Take unused or expired tablets back to a pharmacy: do not flush them or put them in household waste. ' +
+          'Put the empty carton and leaflet in paper recycling.',
+      },
+    },
   });
   const amoxiriv = await products.create(riverstone, {
     gtin: completeGtin('020000100002'),
@@ -212,17 +233,42 @@ export async function seedDemoData(services: Services, log: Logger): Promise<voi
     category: 'garment',
     description: 'Unisex crew-neck T-shirt in 180 gsm organic cotton jersey. Made for export.',
     attributes: {
-      fibreComposition: '100% organic cotton',
+      fibreComposition: '96% organic cotton, 4% recycled polyester (thread and label)',
       fabricWeightGsm: 180,
       countryOfManufacture: 'BD',
       factory: 'Greenloom Unit 1, Ashulia',
       certification: 'Organic content standard (demo certificate OCS-DEMO-2291)',
-      recycledContentPct: 0,
       carbonFootprintKgCO2e: 2.1,
       waterUseLitres: 1850,
       careInstructions: 'Wash at 30 °C, do not tumble dry',
-      repairability: 'Spare thread and care guide included',
-      endOfLife: 'Return to a store take-back bin or textile recycling',
+    },
+    passport: {
+      materials: [
+        { name: 'Organic cotton', share: 96, renewable: true, origin: 'IN', certification: 'OCS' },
+        { name: 'Recycled polyester (thread, label)', share: 4, recycledShare: 100, certification: 'GRS' },
+      ],
+      substances: [],
+      packaging: [
+        { material: 'Recycled paper hang tag', weightGrams: 4, recyclable: true, recycledShare: 100 },
+        { material: 'Recycled LDPE polybag', weightGrams: 9, recyclable: true, recycledShare: 80 },
+      ],
+      repair: {
+        score: 8,
+        warrantyMonths: 24,
+        sparePartsYears: 5,
+        serviceUrl: 'https://greenloom.example/repair',
+        guideUrl: 'https://greenloom.example/care/crew-tee',
+        instructions:
+          'Seams and hems are repaired free for two years at partner workshops. Spare thread in the colour of ' +
+          'the shirt is sewn into the side seam.',
+      },
+      recycling: {
+        recyclableShare: 96,
+        instructions:
+          'Cut off the label, then drop the shirt in a store take-back bin or a textile container. It is ' +
+          'single-fibre cotton and goes back into new yarn.',
+        takeBackUrl: 'https://greenloom.example/take-back',
+      },
     },
     links: [
       {
@@ -259,6 +305,16 @@ export async function seedDemoData(services: Services, log: Logger): Promise<voi
         title: 'Nutrition facts per 100 g',
       },
     ],
+    passport: {
+      packaging: [
+        { material: 'Fired clay pot', weightGrams: 210, recyclable: false },
+        { material: 'Paper lid', weightGrams: 3, recyclable: true },
+      ],
+      recycling: {
+        instructions:
+          'Rinse the clay pot and reuse it for plants or storage. The paper lid goes in paper recycling.',
+      },
+    },
   });
 
   // ---------------------------------------------------------------- Napacet: a healthy chain (and later a clone attack)
@@ -476,11 +532,11 @@ export async function seedDemoData(services: Services, log: Logger): Promise<voi
   await anchors.anchorPending();
 
   // The recall comes after the first anchor, so the dashboard shows an event waiting to be anchored.
-  await lots.recall(
-    riverstone,
-    amx.id,
-    'Out-of-specification dissolution results in stability testing (demo).',
-  );
+  await lots.recall(riverstone, amx.id, {
+    reason: 'Out-of-specification dissolution results in stability testing (demo).',
+    severity: 'medium',
+    action: 'Stop taking these capsules and return them to the pharmacy for a free replacement.',
+  });
 
   // ---------------------------------------------------------------- consumer scans
 
@@ -543,6 +599,78 @@ export async function seedDemoData(services: Services, log: Logger): Promise<voi
   });
   await scan(napacet, npc, 'SN000004', 'demo-device-f002', daysAgo(2, 16), SCAN_SPOTS.chattogram, {
     signature: (await item(npc.id, 'SN000005')).signature,
+  });
+
+  // ---------------------------------------------------------------- after sale: owners, repairs, recycling
+
+  // A Berlin customer registers the T-shirt they bought with its PIN, then sells it on second hand:
+  // the buyer takes it over with the transfer code, and the PIN moves to the buyer's phone.
+  const shirt = (serial: string) => ({ gtin: tee.gtin, lot: glt.lot, serial });
+  const first = await ownership.register(shirt('GL000001'), {
+    pin: vault.itemPin((await item(glt.id, 'GL000001')).id),
+    deviceId: 'demo-device-0101',
+  });
+  const { transferCode } = await ownership.createTransfer(shirt('GL000001'), first.ownerKey);
+  await ownership.accept(shirt('GL000001'), { transferCode, deviceId: 'demo-device-0103' });
+
+  // Another owner has a seam repaired at ReLoop, which records the work on the shirt's record.
+  await ownership.register(shirt('GL000002'), {
+    pin: vault.itemPin((await item(glt.id, 'GL000002')).id),
+    deviceId: 'demo-device-0102',
+  });
+  await record(reloop, glt.id, {
+    type: 'repaired',
+    serials: ['GL000002'],
+    at: new Date(),
+    location: PLACES.reloop,
+    data: { work: 'Re-stitched the left shoulder seam', parts: 'Spare thread from the side seam' },
+  });
+
+  // A worn-out shirt goes into ReLoop's textile recycling: its code is retired for good.
+  await record(reloop, glt.id, {
+    type: 'recycled',
+    serials: ['GL000004'],
+    at: new Date(),
+    location: PLACES.reloop,
+    data: { stream: 'Cotton fibre-to-fibre recycling', bale: 'RL-BALE-0193' },
+  });
+
+  // Secure NFC tags (NTAG 424 DNA) sewn into the labels of the shirts still in the Berlin store.
+  // Each tap of a real tag adds a fresh one-time code; here the seed taps one tag, and a copy
+  // of that tap is replayed from another phone.
+  const tagged = ['GL000005', 'GL000006', 'GL000007', 'GL000008'];
+  await nfc.pair(
+    greenloom,
+    glt.id,
+    tagged.map((serial, index) => ({ serial, uid: `04A15C${String(index + 1).padStart(2, '0')}7A2B80` })),
+  );
+  const tapUid = '04A15C017A2B80';
+  const tapKeys = vault.nfcKeys(greenloom.orgId, tapUid);
+  const tap = createSunMessage(tapKeys.metaReadKey, tapKeys.fileReadKey, tapUid, 7);
+  const tapped = await item(glt.id, 'GL000005');
+  for (const deviceId of ['demo-device-0104', 'demo-device-0105']) {
+    await verification.verify(
+      {
+        gtin: tee.gtin,
+        lot: glt.lot,
+        serial: 'GL000005',
+        signature: tapped.signature,
+        deviceId,
+        nfc: { picc: tap.piccData, cmac: tap.cmac },
+        ...SCAN_SPOTS.berlin,
+      },
+      { at: deviceId.endsWith('4') ? daysAgo(0, 6) : daysAgo(0, 7), userAgent: 'AuthenTrace demo seed' },
+    );
+  }
+
+  // Riverstone warns the public about the fake Napacet packs found in Kawran Bazar.
+  await notices.create(riverstone, napacet.id, {
+    kind: 'counterfeit_warning',
+    title: 'Fake Napacet 500 mg packs found in Dhaka',
+    body:
+      'Counterfeit packs copying a genuine code have been sold around Kawran Bazar. Fakes have blurry print on ' +
+      'the blister foil and a lighter box. Scan every pack and scratch off the PIN: a genuine pack accepts its PIN ' +
+      'on one phone only. Report a suspect pack from the scan page.',
   });
 
   // ---------------------------------------------------------------- consumer reports

@@ -23,6 +23,7 @@ import {
   PackagePlus,
   PackageX,
   Pill,
+  Recycle,
   RotateCcw,
   Shirt,
   ShieldAlert,
@@ -34,7 +35,10 @@ import {
   Truck,
   TriangleAlert,
   Undo2,
+  UserCheck,
+  Users,
   Warehouse,
+  Wrench,
   type LucideIcon,
 } from 'lucide-react';
 import type { UserRole } from '../lib/types';
@@ -73,6 +77,10 @@ export const EVENT_ICON: Record<EventType, LucideIcon> = {
   unpacked: PackageOpen,
   shipment_cancelled: Undo2,
   returned: RotateCcw,
+  owner_registered: UserCheck,
+  ownership_transferred: Users,
+  repaired: Wrench,
+  recycled: Recycle,
 };
 
 export const CATEGORY_STYLE: Record<ProductCategory, { icon: LucideIcon; label: string }> = {
@@ -89,6 +97,7 @@ export const ORG_STYLE: Record<OrgType, { icon: LucideIcon; label: string }> = {
   logistics: { icon: Truck, label: 'Logistics' },
   retailer: { icon: Store, label: 'Retailer' },
   regulator: { icon: Building2, label: 'Regulator' },
+  service: { icon: Wrench, label: 'Repair & recycling' },
 };
 
 export const ROLE_LABEL: Record<UserRole, string> = {

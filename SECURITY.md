@@ -24,12 +24,14 @@ notes unless you prefer otherwise.
 
 ### What a consumer's scan proves
 
-| Claim                                    | Mechanism                                                                                                                                                                          |
-| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The code was issued by the manufacturer  | Each unit's QR code carries an Ed25519 signature over `authentrace/item/v1` + GTIN + lot + serial. The verify page checks it in the browser against the manufacturer's public key. |
-| The history has not been rewritten       | Every event is SHA-256 over its RFC 8785 canonical JSON, signed by the organisation that recorded it and chained to the previous event of the lot (`prevHash`).                    |
-| The history existed at a point in time   | Event hashes are batched into a Merkle tree whose root is written to the `AuthenticityRegistry` contract. Anyone can check a proof against the chain without trusting us.          |
-| This physical unit is the one registered | A one-time scratch-off PIN, derived with HMAC and never stored, can be claimed once. A second claim from another device marks the unit as cloned.                                  |
+| Claim                                    | Mechanism                                                                                                                                                                              |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The code was issued by the manufacturer  | Each unit's QR code carries an Ed25519 signature over `authentrace/item/v1` + GTIN + lot + serial. The verify page checks it in the browser against the manufacturer's public key.     |
+| The history has not been rewritten       | Every event is SHA-256 over its RFC 8785 canonical JSON, signed by the organisation that recorded it and chained to the previous event of the lot (`prevHash`).                        |
+| The history existed at a point in time   | Event hashes are batched into a Merkle tree whose root is written to the `AuthenticityRegistry` contract. Anyone can check a proof against the chain without trusting us.              |
+| This physical unit is the one registered | A one-time scratch-off PIN, derived with HMAC and never stored, can be claimed once. A second claim from another device marks the unit as cloned.                                      |
+| The NFC tag is the original              | An NTAG 424 DNA tag signs each tap with AES-CMAC over its UID and a read counter. A tag without the key cannot produce a valid code, and a counter seen before marks a copied link.    |
+| The person scanning owns the unit        | The owner key, issued once at registration or transfer and stored only as an HMAC, is sent with the scan. Transfer codes are single-use, expire and are cancelled after 5 wrong tries. |
 
 The browser repeats the hash, signature and Merkle checks itself (`apps/web/src/lib/audit.ts`), so a
 compromised API cannot present a forged history as valid without those checks failing.
@@ -41,7 +43,12 @@ compromised API cannot present a forged history as valid without those checks fa
   controls the server and that key can sign on behalf of every organisation. Keep the key in a
   secret manager, back it up, and restrict database access.
 - **PINs** and **consumer device ids** use separate HKDF sub-keys of the same master key (HMAC), so
-  neither is stored in a reversible form.
+  neither is stored in a reversible form. **Owner keys** and **transfer codes** are stored as HMACs
+  under their own sub-key.
+- **NFC tag keys** (AES-128) are derived from the master key, the organisation and the tag's UID,
+  and never stored. The encoding file that contains them is only for the lot's manufacturer, is sent
+  with `Cache-Control: no-store`, and every download is in the security log. Delete it once the tags
+  are encoded.
 - **Passwords** are hashed with scrypt (N=2^14, r=8, p=5, the OWASP-equivalent setting) and compared
   in constant time. Sign-in is rate-limited per IP (`RATE_LIMIT_LOGIN`). Set `TRUST_PROXY` to the
   number of proxies in front of the API: too high a number lets clients make up their address.
@@ -75,6 +82,9 @@ checks the roots on-chain.
   decimals (about 1 km) before storing them. Without opt-in, only the country from your CDN's header
   (`GEO_COUNTRY_HEADER`, when configured) is recorded.
 - Raw device identifiers are never stored.
+- The owner registry holds no names, emails or phone numbers: only an owner number, HMACs of the
+  owner key and device, and dates. "My products" lives in the phone's browser storage, and the
+  recall check it makes (`/v1/public/watch`) records no scan.
 
 ## Known limitations
 
@@ -82,4 +92,6 @@ checks the roots on-chain.
   roadmap.
 - Two-factor sign-in is available but not enforced, and there is no single sign-on (OIDC, SAML) yet.
 - A copied QR code verifies until its clone pattern is detected (several devices, impossible travel,
-  PIN conflicts). Use the scratch-off PIN for high-value goods.
+  PIN conflicts). Use the scratch-off PIN, or secure NFC tags, for high-value goods.
+- The owner key is a bearer secret: whoever copies it from the phone can act as the owner. Losing it
+  (a cleared browser) means asking for a transfer is impossible; keep a copy from the scan page.

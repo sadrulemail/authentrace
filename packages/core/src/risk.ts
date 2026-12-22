@@ -57,7 +57,15 @@ export type ReasonCode =
   | 'NOT_RELEASED_FOR_SALE'
   | 'CLONE_SUSPECTED'
   | 'IMPOSSIBLE_TRAVEL'
-  | 'MARKET_DIVERSION';
+  | 'MARKET_DIVERSION'
+  | 'NFC_TAG_VERIFIED'
+  | 'NFC_TAG_REPLAYED'
+  | 'NFC_TAG_INVALID'
+  | 'NFC_TAG_NOT_PAIRED'
+  | 'OWNER_VERIFIED'
+  | 'REPORTED_STOLEN'
+  | 'PIN_PREVIOUS_OWNER'
+  | 'CODE_RECYCLED';
 
 export interface RiskReason {
   code: ReasonCode;
@@ -72,10 +80,21 @@ export type SignatureStatus = 'valid' | 'invalid' | 'missing';
  * One-time PIN hidden under a scratch panel:
  * - `claimed_now`: correct PIN, first use, now bound to this device
  * - `confirmed`: correct PIN, already claimed by this same device
+ * - `previous_owner`: correct PIN from the device of an earlier registered owner of the unit
  * - `claimed_elsewhere`: correct PIN, already claimed by another device (the code was copied)
  * - `mismatch`: wrong PIN
  */
-export type PinStatus = 'not_provided' | 'claimed_now' | 'confirmed' | 'claimed_elsewhere' | 'mismatch';
+export type PinStatus =
+  'not_provided' | 'claimed_now' | 'confirmed' | 'previous_owner' | 'claimed_elsewhere' | 'mismatch';
+
+/**
+ * A secure NFC tag's one-time tap code (NTAG 424 DNA SUN message):
+ * - `verified`: genuine tag paired with this unit, counter never seen before
+ * - `replayed`: genuine code, but its counter was already used: the link was copied from a tap
+ * - `invalid`: the code does not come from the tag paired with this unit
+ * - `not_paired`: a tap code was sent, but no tag is paired with this unit
+ */
+export type NfcStatus = 'none' | 'verified' | 'replayed' | 'invalid' | 'not_paired';
 
 export interface ScanSample {
   /** ISO 8601 timestamp. */
@@ -136,6 +155,12 @@ export interface RiskInput {
     maxC?: number | null;
     readings: ReadonlyArray<{ at: string; temperatureC: number }>;
   } | null;
+  /** The secure NFC tag's tap code, when the page was opened by tapping one. */
+  nfc?: { status: NfcStatus; counter?: number | null } | null;
+  /** Registered consumer ownership of the unit. */
+  ownership?: { youOwn: boolean; stolen: boolean } | null;
+  /** Why a decommissioned unit left circulation, when it was recycled at the end of its life. */
+  endOfLife?: 'recycled' | null;
   /** ISO 8601 timestamp of this verification. */
   now: string;
   current: ScanSample;
@@ -258,11 +283,54 @@ export function assessRisk(input: RiskInput): RiskAssessment {
     return finish();
   }
   if (input.itemStatus === 'decommissioned') {
-    add(
-      'CODE_DECOMMISSIONED',
-      'counterfeit',
-      'This unit was destroyed or withdrawn. A pack carrying its code should not exist.',
-    );
+    if (input.endOfLife === 'recycled') {
+      add(
+        'CODE_RECYCLED',
+        'counterfeit',
+        'This unit was recycled at the end of its life. A pack carrying its code should not exist.',
+      );
+    } else {
+      add(
+        'CODE_DECOMMISSIONED',
+        'counterfeit',
+        'This unit was destroyed or withdrawn. A pack carrying its code should not exist.',
+      );
+    }
+  }
+
+  switch (input.nfc?.status ?? 'none') {
+    case 'invalid':
+      add(
+        'NFC_TAG_INVALID',
+        'counterfeit',
+        "The NFC tag's one-time code is not valid for this unit. The tag is not the original.",
+      );
+      break;
+    case 'replayed':
+      add(
+        'NFC_TAG_REPLAYED',
+        'suspicious',
+        'This NFC tap code was used before. The link was copied, not read from the tag just now.',
+      );
+      break;
+    case 'not_paired':
+      add(
+        'NFC_TAG_NOT_PAIRED',
+        'suspicious',
+        'The link carries an NFC tag code, but no NFC tag was paired with this unit.',
+      );
+      break;
+    case 'verified': {
+      const counter = input.nfc?.counter;
+      add(
+        'NFC_TAG_VERIFIED',
+        'authentic',
+        `The NFC tag proved it is the original with a one-time code${typeof counter === 'number' ? ` (tap ${counter})` : ''}.`,
+      );
+      break;
+    }
+    case 'none':
+      break;
   }
 
   switch (input.pin ?? 'not_provided') {
@@ -286,8 +354,25 @@ export function assessRisk(input: RiskInput): RiskAssessment {
     case 'confirmed':
       add('PIN_CONFIRMED', 'authentic', 'PIN confirmed. You verified this unit before.');
       break;
+    case 'previous_owner':
+      add(
+        'PIN_PREVIOUS_OWNER',
+        'caution',
+        'You registered this unit before. It has since been transferred to a new owner.',
+      );
+      break;
     case 'not_provided':
       break;
+  }
+
+  if (input.ownership?.youOwn) {
+    add('OWNER_VERIFIED', 'authentic', 'You are the registered owner of this unit.');
+  } else if (input.ownership?.stolen) {
+    add(
+      'REPORTED_STOLEN',
+      'suspicious',
+      'Its registered owner reported this unit stolen. Do not buy it; tell the seller or the police.',
+    );
   }
 
   if (input.batch?.recalled) {

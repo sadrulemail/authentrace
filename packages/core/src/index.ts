@@ -8,6 +8,7 @@ export * from './hash.js';
 export * from './integrations.js';
 export * from './linktypes.js';
 export * from './merkle.js';
+export * from './passport.js';
 export * from './reports.js';
 export * from './risk.js';
 export * from './signing.js';

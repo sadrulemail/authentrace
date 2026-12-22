@@ -11,6 +11,8 @@ export const ORG_TYPES = [
   'logistics',
   'retailer',
   'regulator',
+  // Repair shops, service centres and recyclers: they work on units after sale.
+  'service',
 ] as const;
 export type OrgType = (typeof ORG_TYPES)[number];
 
@@ -44,6 +46,10 @@ export const EVENT_TYPES = [
   'unpacked',
   'shipment_cancelled',
   'returned',
+  'owner_registered',
+  'ownership_transferred',
+  'repaired',
+  'recycled',
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
@@ -58,6 +64,17 @@ export interface EventTypeInfo {
 }
 
 const CUSTODIANS: readonly OrgType[] = ['manufacturer', 'distributor', 'logistics', 'retailer'];
+/** Who works on a unit after it was sold: its maker, the shop, and repair and recycling partners. */
+const AFTER_SALE: readonly OrgType[] = ['manufacturer', 'retailer', 'service'];
+
+/** Events about a sold unit in its owner's hands: nobody needs to hold it to record them. */
+export const AFTER_SALE_EVENTS = ['repaired', 'recycled'] as const satisfies readonly EventType[];
+
+/** Consumer ownership, recorded by the platform's own registry on the owner's behalf. */
+export const OWNERSHIP_EVENTS = [
+  'owner_registered',
+  'ownership_transferred',
+] as const satisfies readonly EventType[];
 
 export const EVENT_TYPE_INFO: Record<EventType, EventTypeInfo> = {
   commissioned: {
@@ -144,6 +161,34 @@ export const EVENT_TYPE_INFO: Record<EventType, EventTypeInfo> = {
     recordable: true,
     requiresRecipient: false,
   },
+  owner_registered: {
+    label: 'Owner registered',
+    description: 'A buyer proved they hold the unit with its one-time PIN and registered as its owner.',
+    allowedOrgTypes: ['platform'],
+    recordable: false,
+    requiresRecipient: false,
+  },
+  ownership_transferred: {
+    label: 'Ownership transferred',
+    description: 'The registered owner passed the unit on to a new owner with a one-time transfer code.',
+    allowedOrgTypes: ['platform'],
+    recordable: false,
+    requiresRecipient: false,
+  },
+  repaired: {
+    label: 'Repaired',
+    description: 'Serviced or repaired after sale by its maker, the shop or a repair partner.',
+    allowedOrgTypes: AFTER_SALE,
+    recordable: true,
+    requiresRecipient: false,
+  },
+  recycled: {
+    label: 'Recycled',
+    description: 'Taken back at the end of its life for recycling. Its code must never be seen again.',
+    allowedOrgTypes: AFTER_SALE,
+    recordable: true,
+    requiresRecipient: false,
+  },
 };
 
 /**
@@ -152,6 +197,8 @@ export const EVENT_TYPE_INFO: Record<EventType, EventTypeInfo> = {
  */
 export function requiresCustody(type: EventType, actorType: OrgType): boolean {
   if (type === 'commissioned' || type === 'received' || type === 'recalled') return false;
+  if ((AFTER_SALE_EVENTS as readonly EventType[]).includes(type)) return false;
+  if ((OWNERSHIP_EVENTS as readonly EventType[]).includes(type)) return false;
   if (actorType === 'regulator' && (type === 'inspected' || type === 'decommissioned')) return false;
   return true;
 }
@@ -235,3 +282,11 @@ export function verifyEventChain(
   });
   return { valid: issues.length === 0, checked: events.length, issues, headHash: previous };
 }
+
+/** How urgent a recall is: from a serious health or safety risk down to a minor problem. */
+export const RECALL_SEVERITIES = ['high', 'medium', 'low'] as const;
+export type RecallSeverity = (typeof RECALL_SEVERITIES)[number];
+
+/** Public warnings a manufacturer or regulator publishes about a product. */
+export const NOTICE_KINDS = ['counterfeit_warning', 'safety_notice'] as const;
+export type NoticeKind = (typeof NOTICE_KINDS)[number];

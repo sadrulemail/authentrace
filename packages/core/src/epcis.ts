@@ -32,6 +32,19 @@ const CBV_MAPPING: Record<EventType, { action: Action; bizStep: string; disposit
   unpacked: { action: 'DELETE', bizStep: 'unpacking' },
   shipment_cancelled: { action: 'OBSERVE', bizStep: 'void_shipping', disposition: 'in_progress' },
   returned: { action: 'OBSERVE', bizStep: 'receiving', disposition: 'returned' },
+  // CBV has no step for consumer ownership: these use the platform's own vocabulary.
+  owner_registered: {
+    action: 'OBSERVE',
+    bizStep: 'authentrace:owner_registration',
+    disposition: 'retail_sold',
+  },
+  ownership_transferred: {
+    action: 'OBSERVE',
+    bizStep: 'authentrace:ownership_transfer',
+    disposition: 'retail_sold',
+  },
+  repaired: { action: 'OBSERVE', bizStep: 'repairing', disposition: 'active' },
+  recycled: { action: 'DELETE', bizStep: 'destroying', disposition: 'destroyed' },
 };
 
 /** Packing and unpacking: an AggregationEvent between a case or pallet (SSCC) and its units. */
@@ -96,6 +109,11 @@ export function toEpcisEvent(event: EpcisSourceEvent): Record<string, unknown> {
     ];
   }
   if (sscc && !aggregation) epcisEvent['authentrace:sscc'] = sscc;
+  if (payload.type === 'recycled') epcisEvent['authentrace:endOfLife'] = 'recycled';
+  // What a repair consisted of: CBV has no field for it.
+  if (payload.type === 'repaired' && typeof payload.data.work === 'string') {
+    epcisEvent['authentrace:work'] = payload.data.work;
+  }
   if (location) epcisEvent['authentrace:location'] = location;
   epcisEvent['authentrace:eventHash'] = event.hash;
   epcisEvent['authentrace:prevHash'] = payload.prevHash;

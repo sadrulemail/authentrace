@@ -1,4 +1,4 @@
-import { Languages, LogIn } from 'lucide-react';
+import { Languages, LogIn, Siren } from 'lucide-react';
 import { Link, Outlet, ScrollRestoration } from 'react-router';
 import { Logo } from '../../components/Logo';
 import { buttonClass } from '../../components/ui';
@@ -17,6 +17,10 @@ export default function PublicLayout() {
             <Logo className="text-lg" />
           </Link>
           <nav className="flex items-center gap-1 sm:gap-2">
+            <Link to="/alerts" className={buttonClass('ghost', 'sm')} aria-label={t('nav.alerts')}>
+              <Siren className="size-4" aria-hidden />
+              <span className="hidden sm:inline">{t('nav.alerts')}</span>
+            </Link>
             <button
               type="button"
               onClick={() => setLang(lang === 'en' ? 'bn' : 'en')}

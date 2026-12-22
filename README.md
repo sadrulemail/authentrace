@@ -71,6 +71,11 @@ phone checks all of it, in English or Bangla, without having to trust anyone.
   reasons in plain language.
 - **One-time scratch-off PIN** that registers the unit to its first buyer. A second claim exposes a
   copied label.
+- **Secure NFC tags** (NXP NTAG 424 DNA): every tap carries a fresh AES-CMAC one-time code, so a
+  cloned tag or a copied tap link is caught. Tags open the same page on any phone; Chrome on Android
+  can also read them from the home page.
+- **My products**: save units on the phone (nothing leaves it) and see on every visit whether one was
+  recalled or warned about.
 - **Report a problem** from the verification page (suspected fake, damaged packaging, quality
   defect, adverse reaction, expired): the brand owner gets a case to work through, and the consumer
   keeps a reference number.
@@ -94,15 +99,30 @@ phone checks all of it, in English or Bangla, without having to trust anyone.
   Company Prefix, print a 4×6 in logistic label with a GS1 Digital Link QR code, then ship, receive
   or unpack it in one step. Every lot inside gets its own signed event, and EPCIS exports show
   packing as AggregationEvents.
-- **Journey timeline** for consumers and a technical timeline with hashes and proofs for partners.
+- **Journey timeline** for consumers and a technical timeline with hashes and proofs for partners,
+  from the factory to the buyer and on to its later owners, repairs and recycling.
 - **Digital Product Passport** templates per category: active ingredients and storage for medicines;
   fibre composition, recycled content and care for garments; ingredients, allergens and cold chain
-  for food.
+  for food. Plus the structured passport every product shares (EU ESPR topics): **materials** with
+  recycled and renewable content, **substances of concern** with checked CAS numbers, **packaging**,
+  **repairability** (score, warranty, spare parts, guides) and **end of life** (recyclable share,
+  instructions, take-back), also public as JSON.
 - **GS1 EPCIS 2.0** (JSON-LD) both ways: partners' ERP and warehouse systems send their events to
   `/v1/epcis/capture`, read them back with `/v1/epcis/events`, and any lot exports as one document for
   buyers, auditors and regulators.
 - **FSMA 204 sortable spreadsheet**: transformation, shipping and receiving events with their key
   data elements, as the CSV the US FDA can request within 24 hours under the Food Traceability Rule.
+
+### Ownership, repairs and end of life
+
+- **Owner registry**: the buyer registers a sold unit with its PIN and keeps an owner key on the
+  phone. No name or email is stored.
+- **Ownership transfer** for resale or gifts with a one-time code (valid 7 days, cancelled after 5
+  wrong attempts). Each transfer is a signed record, and the next owner's scans start a fresh
+  history.
+- **Stolen units**: the owner reports a unit stolen, and anyone who scans it is told not to buy it.
+- **Repair & recycling partners** look units up by code and record repairs (what was done) and
+  recycling. A recycled code verifies as counterfeit, so it cannot be reused on a fake.
 
 ### Prevent counterfeit products
 
@@ -112,8 +132,11 @@ phone checks all of it, in English or Bangla, without having to trust anyone.
 - **Market diversion**: units scanned outside the market they were released for.
 - **Cold-chain excursions**: recorded temperatures outside the product's storage range.
 - **Expiry, decommissioned codes and units not yet released for sale.**
-- **Recalls** in one click: every unit verifies as _Recalled_ at once, and the recall is published
-  on-chain.
+- **Recalls** in one click: every unit verifies as _Recalled_ at once, with the risk level, what to
+  do and the official notice, and the recall is published on-chain. The lot page shows how far it
+  has reached: units scanned since, owners told, units taken back.
+- **Counterfeit warnings and safety notices** from manufacturers and regulators, shown on every scan
+  of the product, and a **public recalls and alerts page** anyone can search.
 - **Alerts** for manufacturers, current holders and regulators, with location, device and reason.
 - **Scan analytics**: where and when people check your products, and why scans were flagged.
 
@@ -262,8 +285,9 @@ All demo accounts use the password **`Demo#2026`** (set `SEED_PASSWORD` to chang
 | `store@freshmart.test`         | FreshMart Superstore                      | Retailer     |
 | `buyer@nordic-outfitters.test` | Nordic Outfitters GmbH                    | Retailer     |
 | `inspector@ndra.test`          | National Drug Regulatory Authority (demo) | Regulator    |
+| `workshop@reloop.test`         | ReLoop Repair & Recycling                 | Repair       |
 
-The demo data tells four stories:
+The demo data tells five stories:
 
 - **Napacet 500 mg** (lot `NPC-2611A`): a clean pharmacy chain, then a genuine code copied onto fake
   packs: scanned on six devices, in Kolkata and Dhaka ten minutes apart, and its PIN claimed twice.
@@ -271,6 +295,9 @@ The demo data tells four stories:
 - **Organic cotton T-shirt** (lot `GLT-26-IND`): exported from Ashulia via Chattogram to Hamburg and
   Berlin, with a full textile passport.
 - **Mishti doi** (lot `HVD-DOI-1204`): received at 12.5 °C against a 2–8 °C storage range.
+- **After the sale** (T-shirts `GL000001`–`GL000008`): one resold to a second owner, one repaired by
+  ReLoop, one recycled, and four with secure NFC tags, one of them tapped and then replayed from a
+  copied link. Riverstone has published a counterfeit warning about fake Napacet packs.
 
 Sign in as `qa@riverstone.test`, open **Lots → NPC-2611A → Labels**, and scan a label with your
 phone, or type the numbers printed on it into the home page. To scan from a phone on your network,
@@ -363,9 +390,11 @@ pnpm test:contracts   # Foundry unit and fuzz tests (requires Foundry)
   and configuration guards; two-factor sign-in, lockout and team management; consumer reports;
   the GS1 resolver; API key scopes and webhook signing, retries and SSRF guards; packing, shipping
   and unpacking cases; the FSMA 204 spreadsheet; shipments, returns, email and password reset; scan
-  analytics; EPCIS capture and queries; and a regression test for every bug fixed.
+  analytics; EPCIS capture and queries; the owner registry and transfers; NFC tap codes (RFC 4493
+  and NXP AN12196 test vectors, replays, forged and moved tags); repairs and recycling; notices,
+  public alerts and the passport; and a regression test for every bug fixed.
 - **Web**: the in-browser audit (including tampered records, forged signatures and wrong proofs),
-  code parsing and serial ranges.
+  code parsing (with NFC tap links), serial ranges, the passport editor and the "My products" store.
 - **Contract**: roles and operator rotation, anchoring, recalls, proof verification against a vector
   produced by the TypeScript code, and fuzz tests.
 

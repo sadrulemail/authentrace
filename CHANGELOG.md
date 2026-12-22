@@ -6,6 +6,43 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Owner registry and ownership transfer**: the buyer of a sold unit registers it on the scan page
+  (with the scratch-off PIN, or from the phone that claimed it) and gets an owner key kept on the
+  phone. The owner can pass the unit on with a one-time transfer code (valid 7 days, cancelled after
+  5 wrong attempts), report it stolen or found, and move the key to a new phone. Every registration
+  and transfer is a signed `owner_registered` / `ownership_transferred` record in the unit's
+  journey, without personal data. Scans show _You are the registered owner_ or warn that the unit
+  was reported stolen, and the scan history starts again for each new owner
+  (`/v1/ownership/register`, `/status`, `/transfer`, `/transfer/cancel`, `/accept`, `/stolen`).
+- **Secure NFC tags (NXP NTAG 424 DNA)**: pair tags with units by UID, download the tag encoding
+  file (SDM URL template, mirror offsets and per-tag AES keys; every download is in the security log)
+  and every tap is checked: the tag's AES-CMAC one-time code proves it is the original, a copied tap
+  link is caught by its read counter, and a forged tag fails (`/v1/lots/:id/nfc-tags`,
+  `/v1/lots/:id/nfc-tags/encoding`). On Chrome for Android the home page reads tags with Web NFC.
+- **Repairs and end of life**: a new _repair & recycling_ organisation type looks units up by code
+  and records `repaired` (with what was done) or `recycled` on sold units. A recycled code then
+  verifies as _Counterfeit_ (`CODE_RECYCLED`) so it cannot be reused on a fake. EPCIS maps them to
+  the CBV `repairing` and `destroying` steps (`/v1/units/:gtin/:lot/:serial`, `…/events`).
+- **Structured Digital Product Passport** (EU ESPR topics): materials with recycled and renewable
+  shares, origin and certification; substances of concern with checked CAS numbers; packaging;
+  repairability score, warranty, spare parts and repair links; recyclable share, instructions and
+  take-back. Edited on the Products page, shown on every scan with the unit's repair count, and
+  public at `/v1/public/products/:gtin/passport`.
+- **Counterfeit warnings and safety notices** that a manufacturer (for its own products) or a
+  regulator publishes and withdraws: shown on every scan of the product and on the public alerts
+  page (`/v1/products/:id/notices`, `/v1/notices/:id/withdraw`).
+- **Public recalls and alerts page** (`/alerts`, `GET /v1/public/alerts`) with search and filters.
+- **Recall details**: risk level, what people should do and a link to the official notice, shown on
+  every scan, in notifications and on the alerts page; the lot page shows how far the recall has
+  reached (sold units scanned since, registered owners reached, units taken back).
+- **My products** on the home page: units saved on the phone (never sent to the server), checked
+  for recalls and warnings on every visit (`POST /v1/public/watch`, which records no scans).
+- Portal **Unit lookup** page, a dashboard for repair partners, and a ReLoop Repair & Recycling demo
+  account (`workshop@reloop.test`) with demo owners, a repair, a recycled unit, NFC taps and a
+  counterfeit warning.
+
 ## [1.2.0] - 2026-12-20
 
 ### Added

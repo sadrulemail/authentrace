@@ -14,13 +14,17 @@ import { ExportService } from './exports.js';
 import { InsightService } from './insights.js';
 import { EventLedger } from './ledger.js';
 import { LotService } from './lots.js';
+import { NfcService } from './nfc.js';
+import { NoticeService } from './notices.js';
 import { Notifier } from './notifier.js';
 import { OrganizationService } from './organizations.js';
+import { OwnershipService } from './ownership.js';
 import { ProductService } from './products.js';
 import { RecallPublisher } from './recalls.js';
 import { ReportService } from './reports.js';
 import { ResolverService } from './resolver.js';
 import { ShipmentService } from './shipments.js';
+import { UnitService } from './units.js';
 import { UserService } from './users.js';
 import type { Logger } from './util.js';
 import { VerificationService } from './verification.js';
@@ -49,6 +53,10 @@ export interface Services {
   insights: InsightService;
   reports: ReportService;
   resolver: ResolverService;
+  nfc: NfcService;
+  ownership: OwnershipService;
+  notices: NoticeService;
+  units: UnitService;
 }
 
 export function createServices(deps: {
@@ -86,6 +94,9 @@ export function createServices(deps: {
   const custody = new CustodyService(db, organizations, ledger, notifier);
   const containers = new ContainerService(db, custody, { publicVerifyUrl: config.publicVerifyUrl });
   const recalls = new RecallPublisher(db, chain, log);
+  const nfc = new NfcService(db, vault, audit, { publicVerifyUrl: config.publicVerifyUrl });
+  const ownership = new OwnershipService(db, vault, ledger, organizations);
+  const notices = new NoticeService(db);
   return {
     config,
     db,
@@ -115,10 +126,20 @@ export function createServices(deps: {
     containers,
     epcis: new EpcisService(db, custody, containers),
     shipments: new ShipmentService(db, custody, containers, { overdueDays: config.shipmentOverdueDays }),
-    verification: new VerificationService(db, vault, ledger, chain, notifier, {
-      maxDistinctDevices: config.risk.maxDistinctDevices,
-      impossibleTravelKmh: config.risk.impossibleTravelKmh,
-    }),
+    verification: new VerificationService(
+      db,
+      vault,
+      ledger,
+      chain,
+      notifier,
+      {
+        maxDistinctDevices: config.risk.maxDistinctDevices,
+        impossibleTravelKmh: config.risk.impossibleTravelKmh,
+      },
+      nfc,
+      ownership,
+      notices,
+    ),
     anchors: new AnchorService(
       db,
       chain,
@@ -134,5 +155,9 @@ export function createServices(deps: {
     exports: new ExportService(db),
     reports: new ReportService(db, vault, notifier),
     resolver: new ResolverService(db, { resolverRoot: config.publicVerifyUrl }),
+    nfc,
+    ownership,
+    notices,
+    units: new UnitService(db, ledger, custody, ownership, nfc),
   };
 }

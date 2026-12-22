@@ -2,6 +2,7 @@ import {
   EVENT_TYPES,
   ITEM_STATUSES,
   LOT_SERIAL_PATTERN,
+  PASSPORT_LIMITS,
   PRODUCT_CATEGORIES,
   PRODUCT_LINK_TYPES,
   VERDICTS,
@@ -69,6 +70,68 @@ export const productLink = z.object({
 });
 
 export const productLinks = z.array(productLink).max(30);
+
+const percent = z.number().min(0).max(100);
+const passportName = z.string().trim().min(1).max(PASSPORT_LIMITS.name);
+const passportText = z.string().trim().min(1).max(PASSPORT_LIMITS.text);
+
+/** The structured Digital Product Passport: materials, substances, packaging, repair, recycling. */
+export const productPassport = z
+  .object({
+    materials: z
+      .array(
+        z.strictObject({
+          name: passportName,
+          share: percent,
+          recycledShare: percent.optional(),
+          renewable: z.boolean().optional(),
+          origin: countryCode.optional(),
+          certification: z.string().trim().min(1).max(60).optional(),
+        }),
+      )
+      .max(PASSPORT_LIMITS.materials)
+      .optional(),
+    substances: z
+      .array(
+        z.strictObject({
+          name: passportName,
+          casNumber: z.string().trim().max(12).optional(),
+          concentration: z.string().trim().min(1).max(60).optional(),
+          location: z.string().trim().min(1).max(PASSPORT_LIMITS.name).optional(),
+        }),
+      )
+      .max(PASSPORT_LIMITS.substances)
+      .optional(),
+    packaging: z
+      .array(
+        z.strictObject({
+          material: passportName,
+          weightGrams: z.number().positive().max(1_000_000).optional(),
+          recyclable: z.boolean(),
+          recycledShare: percent.optional(),
+        }),
+      )
+      .max(PASSPORT_LIMITS.packaging)
+      .optional(),
+    repair: z
+      .strictObject({
+        score: z.number().min(0).max(10).optional(),
+        sparePartsYears: z.number().int().min(0).max(50).optional(),
+        warrantyMonths: z.number().int().min(0).max(600).optional(),
+        guideUrl: webUrl.optional(),
+        serviceUrl: webUrl.optional(),
+        instructions: passportText.optional(),
+      })
+      .optional(),
+    recycling: z
+      .strictObject({
+        recyclableShare: percent.optional(),
+        instructions: passportText.optional(),
+        takeBackUrl: webUrl.optional(),
+      })
+      .optional(),
+  })
+  .strict();
 
 export const productCategory = z.enum(PRODUCT_CATEGORIES);
 export const itemStatus = z.enum(ITEM_STATUSES);

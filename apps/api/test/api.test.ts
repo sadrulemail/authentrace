@@ -481,7 +481,13 @@ describe('demo data scenarios', () => {
     const shirt = await demoCode('GLT-26-IND', 'GL000003');
     const inGermany = await verify({ ...shirt, country: 'DE' });
     expect(inGermany.body.verdict).toBe('authentic');
-    expect(inGermany.body.product.attributes).toMatchObject({ fibreComposition: '100% organic cotton' });
+    expect(inGermany.body.product.attributes).toMatchObject({
+      fibreComposition: '96% organic cotton, 4% recycled polyester (thread and label)',
+    });
+    // The free-text composition agrees with the structured passport's materials.
+    expect(
+      inGermany.body.product.passport.materials.map((material: { share: number }) => material.share),
+    ).toEqual([96, 4]);
     // Lot attributes (here the buyer's purchase order) are commercial data, not for the public.
     expect(JSON.stringify(inGermany.body)).not.toContain('PO-NORDIC-4471');
 

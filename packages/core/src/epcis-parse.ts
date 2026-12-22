@@ -98,6 +98,7 @@ const TYPE_OF_BIZ_STEP: Record<string, EventType> = {
   decommissioning: 'decommissioned',
   destroying: 'decommissioned',
   void_shipping: 'shipment_cancelled',
+  repairing: 'repaired',
 };
 
 const REFUSED_STEPS: Record<string, string> = {
@@ -227,6 +228,8 @@ function readEvent(event: unknown, index: number): EpcisCapture {
   }
   const disposition = cbvName(event.disposition);
   if (type === 'received' && disposition === 'returned') type = 'returned';
+  // A sold unit destroyed at the end of its life by a recycler (as the platform exports it).
+  if (step === 'destroying' && event['authentrace:endOfLife'] === 'recycled') type = 'recycled';
 
   const occurredAt = text(event.eventTime);
   if (!occurredAt || !DATE_TIME.test(occurredAt) || Number.isNaN(Date.parse(occurredAt))) {
@@ -254,6 +257,8 @@ function readEvent(event: unknown, index: number): EpcisCapture {
   }
 
   const data: JsonObject = { ...readReferences(event), ...readTemperatures(event) };
+  const work = text(event['authentrace:work']);
+  if (type === 'repaired' && work) data.work = work.slice(0, 1000);
   if (type === 'inspected' && disposition) {
     if (PASSED.includes(disposition)) data.result = 'pass';
     else if (FAILED.includes(disposition)) data.result = 'fail';

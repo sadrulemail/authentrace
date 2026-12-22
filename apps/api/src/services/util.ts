@@ -42,7 +42,7 @@ export function assertCanWrite(actor: Actor): void {
 /**
  * SQL condition that limits lots (`b` joined to products `p`) to those the actor may see:
  * platform operators and regulators see everything, manufacturers their own products, and
- * every partner the lots it holds, is due to receive, or has recorded events for.
+ * every supply chain partner the lots it holds, is due to receive, or has recorded events for.
  * `param` is the placeholder holding the actor's organisation id.
  */
 export function lotVisibility(actor: Actor, param: string): string {
@@ -56,6 +56,9 @@ export function lotVisibility(actor: Actor, param: string): string {
       return `(${param}::uuid IS NOT NULL)`;
     case 'manufacturer':
       return `(p.org_id = ${param}::uuid OR ${partner})`;
+    case 'service':
+      // Repair and recycling partners work unit by unit (see UnitService), never on whole lots.
+      return `(${param}::uuid IS NULL)`;
     default:
       return partner;
   }

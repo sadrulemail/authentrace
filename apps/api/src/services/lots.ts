@@ -11,6 +11,7 @@ import {
   type ItemStatus,
   type OrgType,
   type ProductCategory,
+  type RecallSeverity,
 } from '@authentrace/core';
 import QRCode from 'qrcode';
 import type { ChainGateway } from '../chain/index.js';
@@ -59,10 +60,40 @@ export interface LotSummary {
   packableUnits?: number;
 }
 
+export interface RecallInput {
+  reason: string;
+  severity?: RecallSeverity | undefined;
+  /** What consumers and shops should do, e.g. "Stop using it and return it for a full refund". */
+  action?: string | undefined;
+  /** The official recall notice. */
+  noticeUrl?: string | undefined;
+}
+
+/** How far a recall has reached the people holding the units. */
+export interface RecallProgress {
+  /** Units sold to consumers before or after the recall. */
+  soldUnits: number;
+  /** Units scanned since the recall: someone was shown the recall warning. */
+  unitsScannedSince: number;
+  /** Units with a registered owner, and those whose owner has scanned since the recall. */
+  registeredOwners: number;
+  ownersReached: number;
+  /** Units returned, decommissioned or recycled since the recall. */
+  unitsWithdrawnSince: number;
+}
+
 export interface LotDetail extends LotSummary {
   attributes: Attributes;
   headHash: Hex;
-  recall: { reason: string; recalledAt: string; txHash: string | null } | null;
+  recall: {
+    reason: string;
+    recalledAt: string;
+    txHash: string | null;
+    severity: RecallSeverity | null;
+    action: string | null;
+    noticeUrl: string | null;
+    progress: RecallProgress;
+  } | null;
   statusCounts: Record<ItemStatus, number>;
   custody: Array<{ orgId: string; orgName: string; orgType: OrgType; status: ItemStatus; count: number }>;
   events: EventView[];
@@ -87,6 +118,9 @@ interface LotRow {
   recall_reason: string | null;
   recalled_at: Date | null;
   recall_tx_hash: string | null;
+  recall_severity: RecallSeverity | null;
+  recall_action: string | null;
+  recall_notice_url: string | null;
   product_id: string;
   product_name: string;
   gtin: string;
@@ -98,7 +132,7 @@ interface LotRow {
 const LOT_SELECT = `
   SELECT b.id, b.lot, b.status, b.quantity, b.manufactured_on, b.expires_on, b.facility, b.origin_country,
          b.target_market, b.event_count, b.created_at, b.attributes, b.head_hash, b.recall_reason, b.recalled_at,
-         b.recall_tx_hash,
+         b.recall_tx_hash, b.recall_severity, b.recall_action, b.recall_notice_url,
          (SELECT count(*)::int FROM items si WHERE si.batch_id = b.id AND si.status = 'sold') AS sold_count,
          p.id AS product_id, p.name AS product_name, p.gtin, p.category,
          o.id AS manufacturer_id, o.name AS manufacturer_name
@@ -391,7 +425,15 @@ export class LotService {
       headHash: row.head_hash,
       recall:
         row.recall_reason && row.recalled_at
-          ? { reason: row.recall_reason, recalledAt: iso(row.recalled_at), txHash: row.recall_tx_hash }
+          ? {
+              reason: row.recall_reason,
+              recalledAt: iso(row.recalled_at),
+              txHash: row.recall_tx_hash,
+              severity: row.recall_severity,
+              action: row.recall_action,
+              noticeUrl: row.recall_notice_url,
+              progress: await this.recallProgress(lotId, row.recalled_at, statusCounts.sold),
+            }
           : null,
       statusCounts,
       custody: custodyRows.map((entry) => ({
@@ -407,6 +449,37 @@ export class LotService {
         printLabels: isOwner && canWrite,
         recall: canWrite && row.status === 'active' && (isOwner || actor.orgType === 'regulator'),
       },
+    };
+  }
+
+  private async recallProgress(lotId: string, recalledAt: Date, soldUnits: number): Promise<RecallProgress> {
+    const { rows } = await this.db.query<{
+      scanned: number;
+      owners: number;
+      reached: number;
+      withdrawn: number;
+    }>(
+      `SELECT
+         (SELECT count(DISTINCT s.item_id)::int FROM scans s JOIN items i ON i.id = s.item_id
+          WHERE i.batch_id = $1 AND s.created_at >= $2) AS scanned,
+         (SELECT count(*)::int FROM ownerships o JOIN items i ON i.id = o.item_id
+          WHERE i.batch_id = $1 AND o.ended_at IS NULL) AS owners,
+         (SELECT count(DISTINCT o.item_id)::int FROM ownerships o JOIN items i ON i.id = o.item_id
+          WHERE i.batch_id = $1 AND o.ended_at IS NULL AND EXISTS (
+            SELECT 1 FROM scans s WHERE s.item_id = o.item_id AND s.device_hash = o.device_hash
+              AND s.created_at >= $2)) AS reached,
+         (SELECT count(DISTINCT ei.item_id)::int FROM event_items ei JOIN events e ON e.id = ei.event_id
+          WHERE e.batch_id = $1 AND e.type IN ('returned', 'decommissioned', 'recycled')
+            AND e.occurred_at >= $2) AS withdrawn`,
+      [lotId, recalledAt],
+    );
+    const row = rows[0]!;
+    return {
+      soldUnits,
+      unitsScannedSince: row.scanned,
+      registeredOwners: row.owners,
+      ownersReached: row.reached,
+      unitsWithdrawnSince: row.withdrawn,
     };
   }
 
@@ -515,7 +588,13 @@ export class LotService {
    * Recalls a lot: a signed `recalled` event in the ledger, the lot marked recalled (consumers
    * scanning any unit are told not to use it) and the recall published on-chain when enabled.
    */
-  async recall(actor: Actor, lotId: string, reason: string): Promise<LotDetail> {
+  async recall(actor: Actor, lotId: string, input: RecallInput): Promise<LotDetail> {
+    const reason = input.reason.trim();
+    const details = {
+      ...(input.severity ? { severity: input.severity } : {}),
+      ...(input.action?.trim() ? { action: input.action.trim() } : {}),
+      ...(input.noticeUrl ? { noticeUrl: input.noticeUrl } : {}),
+    };
     assertCanWrite(actor);
     const row = await this.getRow(actor, lotId);
     if (row.manufacturer_id !== actor.orgId && actor.orgType !== 'regulator') {
@@ -536,14 +615,15 @@ export class LotService {
         recipient: null,
         occurredAt: new Date().toISOString(),
         location: null,
-        data: { reason },
+        data: { reason, ...details },
         items,
         recordedBy: actor.userId,
       });
       const { rows: recalled } = await tx.query<{ recalled_at: Date }>(
-        `UPDATE batches SET status = 'recalled', recall_reason = $2, recalled_at = now() WHERE id = $1
-         RETURNING recalled_at`,
-        [lotId, reason],
+        `UPDATE batches SET status = 'recalled', recall_reason = $2, recalled_at = now(), recall_severity = $3,
+                            recall_action = $4, recall_notice_url = $5
+         WHERE id = $1 RETURNING recalled_at`,
+        [lotId, reason, details.severity ?? null, details.action ?? null, details.noticeUrl ?? null],
       );
       await this.notifier.publish(
         tx,
@@ -556,6 +636,9 @@ export class LotService {
             productName: row.product_name,
             manufacturer: { id: row.manufacturer_id, name: row.manufacturer_name },
             reason,
+            severity: details.severity ?? null,
+            action: details.action ?? null,
+            noticeUrl: details.noticeUrl ?? null,
             units: items.length,
             recalledAt: iso(recalled[0]!.recalled_at),
             recalledBy: { id: signer.id, name: signer.name },

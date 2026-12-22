@@ -1,9 +1,11 @@
 import {
   EVENT_TYPE_INFO,
   EVENT_TYPES,
+  RECALL_SEVERITIES,
   type EventType,
   type ItemStatus,
   type OrgType,
+  type RecallSeverity,
 } from '@authentrace/core';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -11,8 +13,11 @@ import {
   CircleCheck,
   CircleMinus,
   CircleX,
+  ExternalLink,
   FileJson,
   FileSpreadsheet,
+  KeyRound,
+  Nfc,
   Printer,
   ShieldCheck,
   Siren,
@@ -61,7 +66,7 @@ import {
 } from '../../lib/format';
 import { ENGLISH } from '../../lib/i18n';
 import { parseSerials } from '../../lib/serials';
-import type { LotDetail as Lot, LotIntegrity, LotItem, Organization } from '../../lib/types';
+import type { LotDetail as Lot, LotIntegrity, LotItem, NfcTag, Organization } from '../../lib/types';
 
 const CUSTODIANS: readonly OrgType[] = ['manufacturer', 'distributor', 'logistics', 'retailer'];
 
@@ -76,6 +81,8 @@ export default function LotDetail() {
   const data = lot.data;
   const canWrite = user.role !== 'viewer';
   const CategoryIcon = CATEGORY_STYLE[data.product.category].icon;
+  const ownsLot = data.manufacturer.id === user.organization.id;
+  const seesTags = ownsLot || user.organization.type === 'platform' || user.organization.type === 'regulator';
 
   return (
     <>
@@ -138,15 +145,38 @@ export default function LotDetail() {
           className="mb-6 flex gap-3 rounded-xl bg-violet-50 p-4 text-sm text-violet-900 ring-1 ring-violet-200"
         >
           <Siren className="mt-0.5 size-5 shrink-0" aria-hidden />
-          <div>
-            <p className="font-semibold">Recalled on {formatDateTime(data.recall.recalledAt)}</p>
+          <div className="min-w-0 flex-1">
+            <p className="flex flex-wrap items-center gap-2 font-semibold">
+              Recalled on {formatDateTime(data.recall.recalledAt)}
+              {data.recall.severity && (
+                <Badge tone={data.recall.severity === 'low' ? 'amber' : 'rose'}>
+                  {SEVERITY_LABEL[data.recall.severity]}
+                </Badge>
+              )}
+            </p>
             <p className="mt-0.5">{data.recall.reason}</p>
+            {data.recall.action && (
+              <p className="mt-1">
+                <span className="font-medium">What consumers are told to do:</span> {data.recall.action}
+              </p>
+            )}
+            {data.recall.noticeUrl && (
+              <a
+                href={data.recall.noticeUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-1 inline-flex items-center gap-1 font-medium underline underline-offset-2"
+              >
+                Official recall notice <ExternalLink className="size-3.5" aria-hidden />
+              </a>
+            )}
             {data.recall.txHash && (
               <p className="mt-1 flex items-center gap-1 text-xs">
                 Published on-chain:{' '}
                 <Mono value={data.recall.txHash} display={shortHash(data.recall.txHash)} />
               </p>
             )}
+            <RecallReach progress={data.recall.progress} />
           </div>
         </div>
       )}
@@ -191,6 +221,8 @@ export default function LotDetail() {
               })}
             </ul>
           </Card>
+
+          {seesTags && <NfcTagsCard lot={data} canPair={ownsLot && canWrite} />}
 
           <IntegrityCard lotId={id} />
 
@@ -699,13 +731,217 @@ function AuditRow({ ok, label }: { ok: boolean | null; label: string }) {
   );
 }
 
+// The same words consumers see on the scan page (recall.* in lib/i18n.tsx).
+const SEVERITY_LABEL: Record<RecallSeverity, string> = {
+  high: 'Serious risk',
+  medium: 'Moderate risk',
+  low: 'Low risk',
+};
+
+const SEVERITY_HINT: Record<RecallSeverity, string> = {
+  high: 'Use can cause serious harm: people must stop at once.',
+  medium: 'Use can cause harm that is not serious, or is unlikely to.',
+  low: 'Unlikely to cause harm, but the lot does not meet its standard.',
+};
+
+/** How far the recall has reached: the units seen, the owners told, the units taken back. */
+function RecallReach({ progress }: { progress: NonNullable<Lot['recall']>['progress'] }) {
+  const percent = (part: number, whole: number) => (whole > 0 ? Math.round((part / whole) * 100) : 0);
+  const rows = [
+    {
+      label: 'Sold units scanned since the recall',
+      value: progress.unitsScannedSince,
+      of: progress.soldUnits,
+    },
+    {
+      label: 'Registered owners who have seen it',
+      value: progress.ownersReached,
+      of: progress.registeredOwners,
+    },
+    {
+      label: 'Units returned, destroyed or recycled since',
+      value: progress.unitsWithdrawnSince,
+      of: progress.soldUnits,
+    },
+  ];
+  return (
+    <dl className="mt-3 grid gap-3 border-t border-violet-200 pt-3 sm:grid-cols-3">
+      {rows.map((row) => (
+        <div key={row.label}>
+          <dt className="text-xs text-violet-900/80">{row.label}</dt>
+          <dd className="mt-0.5 font-semibold tabular-nums">
+            {formatNumber(row.value)}{' '}
+            <span className="font-normal text-violet-900/70">of {formatNumber(row.of)}</span>
+          </dd>
+          <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-violet-100" aria-hidden>
+            <div
+              className="h-full rounded-full bg-violet-600"
+              style={{ width: `${percent(row.value, row.of)}%` }}
+            />
+          </div>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+/** Parses "serial,uid" lines (comma, semicolon, tab or space separated) from a tag supplier's list. */
+function parseTagLines(text: string): { tags: Array<{ serial: string; uid: string }>; bad: string[] } {
+  const tags: Array<{ serial: string; uid: string }> = [];
+  const bad: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || /^serial\b/i.test(trimmed)) continue;
+    const [serial, uid, ...rest] = trimmed.split(/[\s,;]+/);
+    const cleanUid = uid?.replace(/:/g, '').toUpperCase();
+    if (!serial || !cleanUid || rest.length > 0 || !/^[0-9A-F]{14}$/.test(cleanUid)) bad.push(trimmed);
+    else tags.push({ serial, uid: cleanUid });
+  }
+  return { tags, bad };
+}
+
+/** Secure NFC tags (NTAG 424 DNA) paired with the lot's units: each tap proves the physical tag. */
+function NfcTagsCard({ lot, canPair }: { lot: Lot; canPair: boolean }) {
+  const queryClient = useQueryClient();
+  const [text, setText] = useState('');
+  const [showAll, setShowAll] = useState(false);
+  const tags = useQuery({
+    queryKey: ['nfc-tags', lot.id],
+    queryFn: () => api<NfcTag[]>(`/v1/lots/${lot.id}/nfc-tags`),
+  });
+  const parsed = parseTagLines(text);
+  const pair = useMutation({
+    mutationFn: () =>
+      api<{ paired: number; tags: NfcTag[] }>(`/v1/lots/${lot.id}/nfc-tags`, {
+        method: 'POST',
+        body: { tags: parsed.tags },
+      }),
+    onSuccess: (result) => {
+      queryClient.setQueryData(['nfc-tags', lot.id], result.tags);
+      setText('');
+    },
+  });
+  const list = tags.data ?? [];
+  const shown = showAll ? list : list.slice(0, 8);
+
+  return (
+    <Card
+      title={
+        <span className="flex items-center gap-2">
+          <Nfc className="size-4 text-teal-700" aria-hidden />
+          Secure NFC tags
+        </span>
+      }
+      description="NTAG 424 DNA tags sign every tap with a one-time code, so a copied tag or a replayed link is caught."
+    >
+      {tags.isPending ? (
+        <Spinner className="py-6" />
+      ) : tags.isError ? (
+        <ErrorNotice error={tags.error} />
+      ) : list.length === 0 ? (
+        <p className="text-sm text-slate-500">No tags paired with this lot.</p>
+      ) : (
+        <>
+          <p className="text-sm text-slate-700">
+            {plural(list.length, 'tag')} paired ·{' '}
+            {formatNumber(list.filter((tag) => tag.lastCounter !== null).length)} tapped
+          </p>
+          <ul className="mt-2 divide-y divide-slate-100 text-sm">
+            {shown.map((tag) => (
+              <li key={tag.serial} className="flex items-center justify-between gap-3 py-1.5">
+                <span className="min-w-0">
+                  <span className="font-mono text-xs text-slate-900">{tag.serial}</span>
+                  <span className="block font-mono text-[11px] text-slate-500">{tag.uid}</span>
+                </span>
+                <span className="text-right text-xs text-slate-500">
+                  {tag.lastCounter === null ? (
+                    'Not tapped yet'
+                  ) : (
+                    <>
+                      Tap #{formatNumber(tag.lastCounter)}
+                      <span className="block">{formatDateTime(tag.lastTapAt)}</span>
+                    </>
+                  )}
+                </span>
+              </li>
+            ))}
+          </ul>
+          {list.length > shown.length && (
+            <Button variant="ghost" size="sm" className="mt-1" onClick={() => setShowAll(true)}>
+              Show all {formatNumber(list.length)}
+            </Button>
+          )}
+        </>
+      )}
+
+      {canPair && (
+        <div className="mt-4 space-y-3 border-t border-slate-100 pt-4">
+          <Field
+            label="Pair tags"
+            hint="One tag per line: serial, then the tag's 7-byte UID (14 hex digits). Pairing a serial again replaces its tag."
+          >
+            {(props) => (
+              <Textarea
+                {...props}
+                rows={4}
+                spellCheck={false}
+                placeholder={'000001,04A15C017A2B80\n000002,04A15C027A2B80'}
+                className="font-mono text-xs"
+                value={text}
+                onChange={(event) => setText(event.target.value)}
+              />
+            )}
+          </Field>
+          {parsed.bad.length > 0 && (
+            <p className="text-xs text-rose-700">
+              {plural(parsed.bad.length, 'line')} not understood: {parsed.bad.slice(0, 3).join(' · ')}
+            </p>
+          )}
+          {pair.isError && <ErrorNotice error={pair.error} />}
+          <div className="flex flex-wrap justify-between gap-2">
+            {list.length > 0 && (
+              <DownloadButton
+                icon={KeyRound}
+                path={`/v1/lots/${lot.id}/nfc-tags/encoding?format=csv`}
+                filename={`${lot.lot}-nfc-encoding.csv`}
+                title="SDM URL, mirror offsets and AES keys for the tag encoder. Secret: the download is in the security log."
+              >
+                Encoding file
+              </DownloadButton>
+            )}
+            <Button
+              className="ml-auto"
+              loading={pair.isPending}
+              disabled={parsed.tags.length === 0 || parsed.bad.length > 0}
+              onClick={() => pair.mutate()}
+            >
+              Pair {parsed.tags.length > 0 ? plural(parsed.tags.length, 'tag') : 'tags'}
+            </Button>
+          </div>
+        </div>
+      )}
+    </Card>
+  );
+}
+
 function RecallDialog({ lot, open, onClose }: { lot: Lot; open: boolean; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const queryClient = useQueryClient();
   const [reason, setReason] = useState('');
+  const [severity, setSeverity] = useState<RecallSeverity>('high');
+  const [action, setAction] = useState('');
+  const [noticeUrl, setNoticeUrl] = useState('');
   const recall = useMutation({
     mutationFn: () =>
-      api<Lot>(`/v1/lots/${lot.id}/recall`, { method: 'POST', body: { reason: reason.trim() } }),
+      api<Lot>(`/v1/lots/${lot.id}/recall`, {
+        method: 'POST',
+        body: {
+          reason: reason.trim(),
+          severity,
+          action: action.trim() || undefined,
+          noticeUrl: noticeUrl.trim() || undefined,
+        },
+      }),
     onSuccess: async (updated) => {
       queryClient.setQueryData(['lot', lot.id], updated);
       await Promise.all([
@@ -759,6 +995,48 @@ function RecallDialog({ lot, open, onClose }: { lot: Lot; open: boolean; onClose
               maxLength={500}
               value={reason}
               onChange={(event) => setReason(event.target.value)}
+            />
+          )}
+        </Field>
+        <Field label="Risk" hint={SEVERITY_HINT[severity]} className="mt-4">
+          {(props) => (
+            <Select
+              {...props}
+              value={severity}
+              onChange={(event) => setSeverity(event.target.value as RecallSeverity)}
+            >
+              {RECALL_SEVERITIES.map((value) => (
+                <option key={value} value={value}>
+                  {SEVERITY_LABEL[value]}
+                </option>
+              ))}
+            </Select>
+          )}
+        </Field>
+        <Field
+          label="What should people do? (optional)"
+          hint="Shown on every scan and sent to watchers. Without it consumers are told to stop using the product and ask the seller."
+          className="mt-4"
+        >
+          {(props) => (
+            <Textarea
+              {...props}
+              rows={2}
+              maxLength={500}
+              placeholder="e.g. Stop taking these capsules and return them to the pharmacy for a free replacement."
+              value={action}
+              onChange={(event) => setAction(event.target.value)}
+            />
+          )}
+        </Field>
+        <Field label="Official recall notice (optional)" className="mt-4">
+          {(props) => (
+            <Input
+              {...props}
+              type="url"
+              placeholder="https://"
+              value={noticeUrl}
+              onChange={(event) => setNoticeUrl(event.target.value)}
             />
           )}
         </Field>

@@ -24,7 +24,8 @@ interface TimelineProps {
   localized?: boolean;
 }
 
-const PUBLIC_DATA_KEYS = ['note', 'result', 'condition'];
+// Free-text facts consumers may read: an inspection result, what a repair consisted of.
+const PUBLIC_DATA_KEYS = ['note', 'result', 'condition', 'work', 'stream'];
 
 function rangeText(min: number | null | undefined, max: number | null | undefined) {
   if (typeof min === 'number' && typeof max === 'number') return `${min}–${max} °C`;

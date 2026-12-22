@@ -504,4 +504,86 @@ CREATE TABLE epcis_captures (
 );
 `,
   },
+  {
+    id: '010_product_passport',
+    sql: /* sql */ `
+-- Repair shops, service centres and recyclers: partners that work on units after sale.
+ALTER TABLE organizations DROP CONSTRAINT organizations_type_check;
+ALTER TABLE organizations ADD CONSTRAINT organizations_type_check CHECK (type IN (
+  'platform', 'manufacturer', 'distributor', 'logistics', 'retailer', 'regulator', 'service'
+));
+
+-- Life after sale: consumer ownership (recorded by the platform's registry), repairs and recycling.
+ALTER TABLE events DROP CONSTRAINT events_type_check;
+ALTER TABLE events ADD CONSTRAINT events_type_check CHECK (type IN (
+  'commissioned', 'shipped', 'received', 'stored', 'inspected', 'sold', 'decommissioned', 'recalled', 'packed',
+  'unpacked', 'shipment_cancelled', 'returned', 'owner_registered', 'ownership_transferred', 'repaired', 'recycled'
+));
+
+-- The structured Digital Product Passport: materials, substances of concern, packaging, repair, recycling.
+ALTER TABLE products ADD COLUMN passport jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(passport) = 'object');
+
+-- What a recall asks of people, and how urgent it is.
+ALTER TABLE batches
+  ADD COLUMN recall_severity   text CHECK (recall_severity IN ('high', 'medium', 'low')),
+  ADD COLUMN recall_action     text CHECK (char_length(recall_action) <= 500),
+  ADD COLUMN recall_notice_url text CHECK (char_length(recall_notice_url) <= 500);
+CREATE INDEX batches_recalled_idx ON batches (recalled_at DESC) WHERE status = 'recalled';
+
+-- Registered consumer owners of a unit, one after the other. An owner is known only by a random
+-- owner key kept on their phone (stored here as a keyed hash) and the anonymous device it was
+-- registered on: never by name. A transfer code (also hashed) hands the unit to the next owner.
+CREATE TABLE ownerships (
+  id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  item_id             uuid NOT NULL REFERENCES items (id),
+  owner_no            integer NOT NULL CHECK (owner_no > 0),
+  token_hash          text NOT NULL UNIQUE,
+  device_hash         text NOT NULL,
+  started_at          timestamptz NOT NULL DEFAULT now(),
+  ended_at            timestamptz,
+  end_reason          text CHECK (end_reason IN ('transferred', 'returned', 'recycled')),
+  stolen_at           timestamptz,
+  transfer_code_hash  text,
+  transfer_expires_at timestamptz,
+  transfer_failures   integer NOT NULL DEFAULT 0 CHECK (transfer_failures >= 0),
+  UNIQUE (item_id, owner_no),
+  CHECK ((ended_at IS NULL) = (end_reason IS NULL))
+);
+CREATE UNIQUE INDEX ownerships_current_idx ON ownerships (item_id) WHERE ended_at IS NULL;
+CREATE INDEX ownerships_device_idx ON ownerships (item_id, device_hash);
+CREATE TRIGGER ownerships_no_delete BEFORE DELETE ON ownerships FOR EACH ROW EXECUTE FUNCTION forbid_delete();
+
+-- Secure NFC tags (NTAG 424 DNA) paired with units. Their keys are derived from the platform key,
+-- never stored. read_counter is the highest tap counter accepted: a lower or equal one is a replay.
+CREATE TABLE nfc_tags (
+  item_id              uuid PRIMARY KEY REFERENCES items (id),
+  uid                  text NOT NULL UNIQUE CHECK (uid ~ '^[0-9A-F]{14}$'),
+  read_counter         integer NOT NULL DEFAULT -1 CHECK (read_counter >= -1),
+  last_tap_at          timestamptz,
+  last_tap_device_hash text,
+  paired_by            uuid REFERENCES users (id),
+  paired_at            timestamptz NOT NULL DEFAULT now()
+);
+
+-- Public warnings about a product: counterfeits found in the market, safety information.
+-- Published by its manufacturer or a regulator, shown on every scan and on the public alerts page.
+CREATE TABLE product_notices (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  product_id   uuid NOT NULL REFERENCES products (id),
+  org_id       uuid NOT NULL REFERENCES organizations (id),
+  kind         text NOT NULL CHECK (kind IN ('counterfeit_warning', 'safety_notice')),
+  title        text NOT NULL CHECK (char_length(title) BETWEEN 5 AND 120),
+  body         text NOT NULL CHECK (char_length(body) BETWEEN 10 AND 2000),
+  url          text CHECK (char_length(url) <= 500),
+  created_by   uuid NOT NULL REFERENCES users (id),
+  published_at timestamptz NOT NULL DEFAULT now(),
+  withdrawn_at timestamptz,
+  withdrawn_by uuid REFERENCES users (id)
+);
+CREATE INDEX product_notices_product_idx ON product_notices (product_id, published_at DESC);
+CREATE INDEX product_notices_active_idx ON product_notices (published_at DESC) WHERE withdrawn_at IS NULL;
+CREATE TRIGGER product_notices_no_delete BEFORE DELETE ON product_notices
+  FOR EACH ROW EXECUTE FUNCTION forbid_delete();
+`,
+  },
 ];

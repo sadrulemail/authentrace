@@ -35,7 +35,7 @@ import {
 } from '../../components/ui';
 import { api, query } from '../../lib/api';
 import { useUser } from '../../lib/auth';
-import { formatDateTime, humanize, timeAgo } from '../../lib/format';
+import { formatDateTime, humanize, plural, timeAgo } from '../../lib/format';
 import type { AuditEntry, Member, UserRole } from '../../lib/types';
 
 const ROLES: UserRole[] = ['admin', 'operator', 'viewer'];
@@ -590,6 +590,8 @@ const ACTION_STYLE: Record<string, { label: string; tone: Tone }> = {
   webhook_created: { label: 'Webhook added', tone: 'teal' },
   webhook_updated: { label: 'Webhook changed', tone: 'sky' },
   webhook_deleted: { label: 'Webhook removed', tone: 'slate' },
+  nfc_tags_paired: { label: 'Paired NFC tags', tone: 'teal' },
+  nfc_keys_exported: { label: 'Downloaded NFC tag keys', tone: 'amber' },
 };
 
 function describe(entry: AuditEntry): string {
@@ -617,6 +619,9 @@ function describe(entry: AuditEntry): string {
     }
     case 'password_reset':
       return `${target ?? 'A user'}${details.mfaReset ? ', two-factor sign-in removed' : ''}`;
+    case 'nfc_tags_paired':
+    case 'nfc_keys_exported':
+      return `Lot ${String(details.lot)}: ${plural(Number(details.tags ?? 0), 'tag')}`;
     default: {
       const rest = Object.entries(details)
         .map(([key, value]) => `${humanize(key)}: ${String(value)}`)

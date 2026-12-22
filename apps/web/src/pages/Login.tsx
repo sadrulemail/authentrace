@@ -20,6 +20,7 @@ const DEMO_ACCOUNTS: Array<{ email: string; organization: string; type: OrgType 
   { email: 'dispatch@swiftmove.test', organization: 'SwiftMove Logistics', type: 'logistics' },
   { email: 'store@citycare.test', organization: 'CityCare Pharmacy', type: 'retailer' },
   { email: 'inspector@ndra.test', organization: 'Drug Regulatory Authority', type: 'regulator' },
+  { email: 'workshop@reloop.test', organization: 'ReLoop Repair & Recycling', type: 'service' },
   { email: 'admin@authentrace.test', organization: 'AuthenTrace Operations', type: 'platform' },
 ];
 const SHOW_DEMO = import.meta.env.DEV || import.meta.env.VITE_DEMO_ACCOUNTS === 'true';

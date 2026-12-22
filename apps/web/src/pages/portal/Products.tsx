@@ -1,10 +1,18 @@
 import { gtinCheckDigit, isValidGtin, PRODUCT_CATEGORIES, type ProductCategory } from '@authentrace/core';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Boxes, FileJson, Package, Pencil, Plus } from 'lucide-react';
+import { Boxes, FileJson, Megaphone, Package, Pencil, Plus } from 'lucide-react';
 import { useDeferredValue, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import { AttributesEditor, rowsToAttributes, type AttributeRow } from '../../components/AttributesEditor';
 import { CATEGORY_STYLE } from '../../components/domain';
+import { ProductNotices } from '../../components/ProductNotices';
+import {
+  draftProblems,
+  draftToPassport,
+  PassportEditor,
+  passportToDraft,
+  type PassportDraft,
+} from '../../components/PassportEditor';
 import {
   linksToRows,
   ProductLinksEditor,
@@ -45,6 +53,10 @@ export default function Products() {
   const deferredSearch = useDeferredValue(search.trim());
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<Product | null>(null);
+  const [notices, setNotices] = useState<Product | null>(null);
+  // Manufacturers warn about their own products; regulators about any product.
+  const canPublishNotices =
+    user.role !== 'viewer' && (isManufacturer || user.organization.type === 'regulator');
 
   const products = useQuery({
     queryKey: ['products', category, deferredSearch, page],
@@ -84,6 +96,14 @@ export default function Products() {
           prefix={user.organization.gs1CompanyPrefix}
           product={editing}
           onDone={() => setEditing(null)}
+        />
+      )}
+      {notices && (
+        <ProductNotices
+          key={notices.id}
+          product={notices}
+          canPublish={canPublishNotices}
+          onClose={() => setNotices(null)}
         />
       )}
 
@@ -134,11 +154,9 @@ export default function Products() {
                   {!isManufacturer && <th className="px-4 py-2.5 font-medium">Manufacturer</th>}
                   <th className="px-4 py-2.5 text-right font-medium">Lots</th>
                   <th className="px-4 py-2.5 font-medium">Registered</th>
-                  {canCreate && (
-                    <th className="px-4 py-2.5 font-medium">
-                      <span className="sr-only">Actions</span>
-                    </th>
-                  )}
+                  <th className="px-4 py-2.5 font-medium">
+                    <span className="sr-only">Actions</span>
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -158,6 +176,21 @@ export default function Products() {
                               <span>
                                 {plural(Object.keys(product.attributes).length, 'passport attribute')}
                               </span>
+                              {product.passport && Object.keys(product.passport).length > 0 && (
+                                <>
+                                  <span aria-hidden>·</span>
+                                  <span>
+                                    {[
+                                      product.passport.materials?.length &&
+                                        plural(product.passport.materials.length, 'material'),
+                                      product.passport.repair && 'repair',
+                                      product.passport.recycling && 'end of life',
+                                    ]
+                                      .filter(Boolean)
+                                      .join(', ') || 'passport data'}
+                                  </span>
+                                </>
+                              )}
                               <span aria-hidden>·</span>
                               <a
                                 href={`/01/${product.gtin}?linkType=linkset`}
@@ -190,23 +223,37 @@ export default function Products() {
                         </Link>
                       </td>
                       <td className="px-4 py-3 text-slate-500">{formatDate(product.createdAt)}</td>
-                      {canCreate && (
-                        <td className="px-4 py-3 text-right">
+                      <td className="px-4 py-3">
+                        <div className="flex justify-end gap-2">
                           <Button
                             size="sm"
-                            variant="secondary"
-                            icon={Pencil}
-                            disabled={creating || editing?.id === product.id}
+                            variant="ghost"
+                            icon={Megaphone}
+                            disabled={notices?.id === product.id}
                             onClick={() => {
-                              setCreating(false);
-                              setEditing(product);
+                              setNotices(product);
                               window.scrollTo({ top: 0, behavior: 'smooth' });
                             }}
                           >
-                            Edit
+                            Notices
                           </Button>
-                        </td>
-                      )}
+                          {canCreate && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              icon={Pencil}
+                              disabled={creating || editing?.id === product.id}
+                              onClick={() => {
+                                setCreating(false);
+                                setEditing(product);
+                                window.scrollTo({ top: 0, behavior: 'smooth' });
+                              }}
+                            >
+                              Edit
+                            </Button>
+                          )}
+                        </div>
+                      </td>
                     </tr>
                   );
                 })}
@@ -271,6 +318,8 @@ function ProductForm({
   const [passport, setPassport] = useState<Record<string, string | boolean>>(initial.passport);
   const [extra, setExtra] = useState<AttributeRow[]>(initial.extra);
   const [links, setLinks] = useState<LinkRow[]>(() => linksToRows(product?.links ?? []));
+  const [dpp, setDpp] = useState<PassportDraft>(() => passportToDraft(product?.passport));
+  const dppProblems = draftProblems(dpp);
   const feedback = editing ? null : gtinFeedback(form.gtin, prefix);
 
   const save = useMutation({
@@ -300,6 +349,7 @@ function ProductForm({
       description: form.description.trim(),
       attributes,
       links: rowsToLinks(links),
+      passport: draftToPassport(dpp),
     };
     save.mutate(
       editing
@@ -444,6 +494,18 @@ function ProductForm({
         )}
 
         <fieldset>
+          <legend className="text-sm font-semibold text-slate-900">Materials, repair and end of life</legend>
+          <p className="mt-1 text-xs text-slate-500">
+            The structured part of the passport (EU ESPR topics): consumers see it on every scan and partners
+            read it from <code className="font-mono">/v1/public/products/{'{gtin}'}/passport</code>. Leave a
+            field empty when it is not declared.
+          </p>
+          <div className="mt-3">
+            <PassportEditor draft={dpp} onChange={setDpp} />
+          </div>
+        </fieldset>
+
+        <fieldset>
           <legend className="text-sm font-semibold text-slate-900">Other attributes</legend>
           <div className="mt-3">
             <AttributesEditor rows={extra} onChange={setExtra} />
@@ -467,7 +529,11 @@ function ProductForm({
           <Button variant="secondary" onClick={onDone}>
             Cancel
           </Button>
-          <Button type="submit" loading={save.isPending} disabled={feedback?.ok === false}>
+          <Button
+            type="submit"
+            loading={save.isPending}
+            disabled={feedback?.ok === false || dppProblems.length > 0}
+          >
             {editing ? 'Save changes' : 'Register product'}
           </Button>
         </div>

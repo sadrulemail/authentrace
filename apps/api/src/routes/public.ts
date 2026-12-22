@@ -27,16 +27,36 @@ export const publicRoutes =
             lat: z.number().min(-90).max(90).optional(),
             lng: z.number().min(-180).max(180).optional(),
             country: countryCode.optional(),
+            piccData: z
+              .string()
+              .regex(/^[0-9A-Fa-f]{32}$/)
+              .optional()
+              .describe('The encrypted tag data a secure NFC tag (NTAG 424 DNA) adds to the tapped URL'),
+            cmac: z
+              .string()
+              .regex(/^[0-9A-Fa-f]{16}$/)
+              .optional()
+              .describe('The message code the tag adds next to piccData'),
+            ownerKey: z
+              .string()
+              .regex(/^[A-Za-z0-9_-]{32}$/)
+              .optional()
+              .describe('The owner key on the phone of the registered owner'),
           }),
         },
       },
       async (request) => {
         const header = services.config.geoCountryHeader;
         const hint = header ? request.headers[header] : undefined;
-        return services.verification.verify(request.body, {
-          userAgent: request.headers['user-agent'],
-          countryHint: typeof hint === 'string' ? hint : undefined,
-        });
+        const { piccData, cmac, ...body } = request.body;
+        const nfc = piccData && cmac ? { picc: piccData, cmac } : undefined;
+        return services.verification.verify(
+          { ...body, nfc },
+          {
+            userAgent: request.headers['user-agent'],
+            countryHint: typeof hint === 'string' ? hint : undefined,
+          },
+        );
       },
     );
 
